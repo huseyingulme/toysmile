@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 220" width="320" height="220">
+  <rect width="320" height="220" rx="16" fill="#F1F5F9"/>
+  <circle cx="265" cy="45" r="44" fill="#3B82F6" opacity="0.12"/>
+  <circle cx="55" cy="180" r="38" fill="#0F172A" opacity="0.07"/>
+  <rect x="92" y="42" width="136" height="98" rx="18" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/>
+  <path d="M132 76 L160 60 L188 76 L188 108 L160 124 L132 108 Z" fill="#EFF6FF" stroke="#2563EB" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M132 76 L160 92 L188 76 M160 92 L160 124" fill="none" stroke="#2563EB" stroke-width="2.5" stroke-linejoin="round"/>
+  <text x="160" y="172" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" fill="#334155">MİKRO ERP ÜRÜN</text>
+  <text x="160" y="192" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="11" font-weight="500" fill="#64748B">MikroDesktop_2021</text>
+</svg>

@@ -1,0 +1,47 @@
+# Bağımlılıklar
+node_modules/
+.pnp
+.pnp.js
+
+# Derleme çıktıları
+dist/
+build/
+frontend/dist/
+backend/dist/
+*.tsbuildinfo
+
+# Ortam değişkenleri / sırlar
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env
+
+# Görsel önbelleği ve üretilen dosyalar
+backend/data/cache/
+backend/data/images/
+backend/data/*.log
+*.log
+npm-debug.log*
+
+# Yazdırma / ekran görüntüsü çıktıları
+*.pdf
+!siparis-yazdirma*.pdf
+
+# Bot / araç klasörleri
+.abacusai-bot/
+
+# Geçici dosyalar
+tmp-*
+*.tmp
+Thumbs.db
+.DS_Store
+
+# Editör
+.vscode/
+.idea/
+
+# Ürün görselleri (veri klasörü) — kaynak görseller repoya girmez
+backend/data/product-images/
+backend/data/image-cache/
+backend/data/*.sqlite*

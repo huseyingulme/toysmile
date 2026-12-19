@@ -1,0 +1,182 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-ink-950: #0b0d10;
+  --color-ink-900: #14171c;
+  --color-ink-800: #1d2128;
+  --color-ink-700: #2b303a;
+  --color-ink-600: #3d434f;
+  --color-ink-500: #5c6472;
+  --color-ink-400: #838b99;
+  --color-ink-300: #aeb5c0;
+  --color-ink-200: #d8dce2;
+  --color-ink-100: #ebedf0;
+  --color-ink-50: #f6f7f8;
+
+  --color-brand-900: #0f3d38;
+  --color-brand-800: #14544d;
+  --color-brand-700: #177066;
+  --color-brand-600: #1a8a7d;
+  --color-brand-500: #21a496;
+  --color-brand-400: #4dc0b2;
+  --color-brand-100: #d6efeb;
+  --color-brand-50: #eef8f6;
+
+  --color-clay-600: #a85b34;
+  --color-clay-500: #c2703f;
+  --color-clay-100: #f6e6dc;
+
+  --radius-xs: 0.375rem;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #ffffff;
+    color: var(--color-ink-900);
+    font-feature-settings: "cv02", "cv03", "cv04", "ss01";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background-color: var(--color-brand-500);
+    color: #ffffff;
+  }
+
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.02em;
+  }
+
+  /* İnce, sessiz kaydırma çubuğu */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-ink-200) transparent;
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .fade-up {
+    animation: fade-up 0.35s ease-out both;
+  }
+
+  .shimmer {
+    background: linear-gradient(
+      100deg,
+      var(--color-ink-100) 20%,
+      var(--color-ink-50) 40%,
+      var(--color-ink-100) 60%
+    );
+    background-size: 200% 100%;
+    animation: shimmer 1.4s linear infinite;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-up,
+  .shimmer {
+    animation: none !important;
+  }
+}
+
+@media print {
+  /* Yazdırma katmanı (.print-root) dışındaki her şey kağıttan tamamen
+     çıkarılır: portal kabuğu, menü, bildirim, butonlar. Gizli düğümler yer
+     kaplayıp boş ikinci sayfa ürettiği için display:none kullanılır. */
+  #root *:not(.print-root):not(.print-root *):not(:has(.print-root)) {
+    display: none !important;
+  }
+  /* Yazdırma katmanı ve onu taşıyan atalar (Layout kabuğu) görünür kalır. */
+  #root,
+  #root .print-root,
+  #root .print-root * {
+    visibility: visible !important;
+  }
+  #root .print-root {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+  #root .print-root > div {
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  /* Yazdırma katmanının ataları: kendi display'lerini korusunlar, yükseklik
+     kısıtı kalmasın. */
+  #root *:has(.print-root) {
+    display: revert !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  .no-print,
+  .print-root .no-print {
+    display: none !important;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+  @page {
+    margin: 10mm;
+    size: auto;
+  }
+}
