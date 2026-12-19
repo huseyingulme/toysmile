@@ -76,3 +76,38 @@ if (isMain) {
     );
   });
 }
+
+/**
+ * Vercel (sunucusuz fonksiyon) bu modülden ya bir Express uygulaması ya da
+ * (req, res) imzalı bir istek işleyici bekler: "The default export must be a
+ * function or server." Bu yüzden uygulamayı default export olarak da veriyoruz.
+ *
+ * Not: createApp() veritabanına bağlanıyor (seed + kategori senkronu). Vercel'de
+ * her soğuk açılışta bunu tekrar çalıştırmamak için hazır uygulama önbelleğe alınır.
+ */
+let appPromise: Promise<express.Express> | null = null;
+
+/**
+ * Vercel'in beklediği (req, res) işleyici. Uygulama bir kez oluşturulur,
+ * sonraki istekler aynı örnek üzerinden karşılanır.
+ *
+ * Hata olursa createApp() (veritabanı bağlantısı vb.) 500 yerine anlamlı
+ * bir JSON hatası döndürülür; böylece soğuk açılışta uygulama çökmez.
+ */
+export default async function handler(req: Request, res: Response): Promise<void> {
+  try {
+    if (!appPromise) appPromise = createApp();
+    const app = await appPromise;
+    app(req, res);
+  } catch (err) {
+    console.error('[server] uygulama başlatılamadı:', err);
+    res.statusCode = 500;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.end(
+      JSON.stringify({
+        error: 'Sunucu başlatılamadı. Veritabanı bağlantı ayarlarını kontrol edin.',
+        detail: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+}
