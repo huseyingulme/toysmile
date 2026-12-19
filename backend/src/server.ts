@@ -6,6 +6,7 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { ensureSeedData } from './db/seedMikro.js';
+import { ConnectionConfigError, hasExplicitConnectionString } from './db/mssql.js';
 import { ensureProductTaxonomySynced } from './services/taxonomyService.js';
 import { syncCategoriesFromMikro } from './services/categoryService.js';
 import { adminRouter } from './routes/admin.js';
@@ -14,10 +15,17 @@ import { catalogRouter } from './routes/catalog.js';
 import { ordersRouter } from './routes/orders.js';
 
 export async function createApp() {
-  await ensureSeedData();
-  await ensureProductTaxonomySynced();
-  // Kategoriler Mikro STOK_KATEGORILERI tablosundan gelir; her açılışta yeni kategoriler eklenir.
-  await syncCategoriesFromMikro();
+  // Sunucusuz ortamda bağlantı cümlesi yoksa uygulama yine de ayağa kalksın:
+  // /api/health çalışsın, diğer uçlar anlamlı hata dönsün.
+  const serverless = Boolean(process.env.VERCEL) || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+  if (!serverless || hasExplicitConnectionString()) {
+    await ensureSeedData();
+    await ensureProductTaxonomySynced();
+    // Kategoriler Mikro STOK_KATEGORILERI tablosundan gelir; her açılışta yeni kategoriler eklenir.
+    await syncCategoriesFromMikro();
+  } else {
+    console.warn('[server] MSSQL_CONNECTION_STRING tanımlı değil; veritabanı senkronu atlandı.');
+  }
 
   const app = express();
   const corsOrigin = process.env.CORS_ORIGIN || 'http://localhost:5173';
@@ -100,6 +108,19 @@ export default async function handler(req: Request, res: Response): Promise<void
     const app = await appPromise;
     app(req, res);
   } catch (err) {
+    // Yapılandırma eksikse ayrıntılı yığın yerine kısa, kullanıcı dostu yanıt
+    if (err instanceof ConnectionConfigError) {
+      console.warn('[server] veritabanı yapılandırması eksik:', err.message);
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          error: 'Veritabanı bağlantısı yapılandırılmamış.',
+          hint: 'Vercel → Settings → Environment Variables bölümüne MSSQL_CONNECTION_STRING ekleyin (Server=host,port;Database=...;User Id=...;Password=...).',
+        }),
+      );
+      return;
+    }
     console.error('[server] uygulama başlatılamadı:', err);
     res.statusCode = 500;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');

@@ -18,6 +18,24 @@ export function getConnectionString(): string {
   );
 }
 
+/**
+ * Sunucusuz ortamda (Vercel / Lambda) MSSQL_CONNECTION_STRING tanımlı değilse
+ * bağlantı kurmaya hiç çalışmayız: yerel varsayılan "posserver" adı bulut
+ * ortamda çözülemez ve her istek 500 dönerdi.
+ */
+export function hasExplicitConnectionString(): boolean {
+  return Boolean((process.env.MSSQL_CONNECTION_STRING || '').trim());
+}
+
+export class ConnectionConfigError extends Error {
+  code = 'MSSQL_CONNECTION_STRING_MISSING';
+  constructor() {
+    super(
+      'MSSQL_CONNECTION_STRING tanımlı değil. Vercel ortam değişkenlerine SQL Server bağlantı cümlesini ekleyin.',
+    );
+  }
+}
+
 function buildConfig(): sql.config {
   const raw = getConnectionString();
   const parsed = parseConnectionString(raw);
@@ -62,11 +80,21 @@ function parseConnectionString(raw: string): Record<string, unknown> {
 }
 
 export async function getPool(): Promise<sql.ConnectionPool> {
+  if (!hasExplicitConnectionString()) {
+    const isServerless = Boolean(process.env.VERCEL) || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+    if (isServerless) throw new ConnectionConfigError();
+  }
   if (!poolPromise) {
     const pool = new sql.ConnectionPool(buildConfig());
 
     poolPromise = pool.connect().catch((err) => {
       poolPromise = null;
+      // Anlaşılır mesaj: host adı bulunamazsa (posserver gibi yerel adlar
+      // bulut ortamında çözülmez) kullanıcıya doğrudan ortam değişkenini işaret et.
+      const code = (err as { code?: string })?.code;
+      if (code === 'EINSTLOOKUP' || code === 'ENOTFOUND' || code === 'EBUSY') {
+        throw new ConnectionConfigError();
+      }
       throw err;
     });
   }
