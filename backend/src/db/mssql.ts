@@ -1,30 +1,69 @@
-import sql from 'mssql/msnodesqlv8.js';
+import sql from 'mssql';
 
 let poolPromise: Promise<sql.ConnectionPool> | null = null;
 let schemaReady = false;
 
+/**
+ * Bağlantı bilgisi MSSQL_CONNECTION_STRING'den okunur.
+ * Varsayılan: SQL Server'a tedious (saf JS) sürücüsüyle bağlanılır —
+ * msnodesqlv8 gibi yerel ODBC derlemesi gerektirmez, bu yüzden Linux/Vercel
+ * ortamında da sorunsuz kurulur.
+ *
+ * Format: Server=host,port;Database=db;User Id=user;Password=pass;Encrypt=true
+ */
 export function getConnectionString(): string {
   return (
     process.env.MSSQL_CONNECTION_STRING ||
-    'Driver={ODBC Driver 17 for SQL Server};Server=posserver\\SQLEXPRESS;Database=MikroDesktop_2021;Trusted_Connection=yes;TrustServerCertificate=yes;'
+    'Server=posserver\\SQLEXPRESS;Database=MikroDesktop_2021;Trusted_Connection=yes;TrustServerCertificate=yes;'
   );
+}
+
+function buildConfig(): sql.config {
+  const raw = getConnectionString();
+  const parsed = parseConnectionString(raw);
+  return {
+    ...parsed,
+    requestTimeout: 60000,
+    pool: { max: 15, min: 1, idleTimeoutMillis: 30000 },
+  } as sql.config;
+}
+
+/** "Key=Value;Key2=Value2" biçimini tedious config nesnesine çevirir. */
+function parseConnectionString(raw: string): Record<string, unknown> {
+  const parts = raw
+    .split(';')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const map: Record<string, string> = {};
+  for (const part of parts) {
+    const i = part.indexOf('=');
+    if (i > 0) map[part.slice(0, i).trim().toLowerCase()] = part.slice(i + 1).trim();
+  }
+  const server = map['server'] || map['data source'] || 'localhost';
+  // "host\INSTANCE" veya "host,port"
+  const [hostPart, instancePart] = server.split('\\');
+  const [host, portPart] = (hostPart || '').split(',');
+  const cfg: Record<string, unknown> = {
+    server: host || 'localhost',
+    database: map['database'] || map['initial catalog'] || 'master',
+    user: map['user id'] || map['uid'] || map['user'] || undefined,
+    password: map['password'] || map['pwd'] || undefined,
+    options: {
+      encrypt: (map['encrypt'] || '').toLowerCase() === 'true',
+      trustServerCertificate:
+        (map['trustservercertificate'] || '').toLowerCase() === 'true' ||
+        (map['trustservercertificate'] || '').toLowerCase() === 'yes',
+      enableArithAbort: true,
+      ...(instancePart ? { instanceName: instancePart } : {}),
+    },
+  };
+  if (portPart) cfg.port = Number(portPart);
+  return cfg;
 }
 
 export async function getPool(): Promise<sql.ConnectionPool> {
   if (!poolPromise) {
-    const pool = new sql.ConnectionPool({
-      connectionString: getConnectionString(),
-      requestTimeout: 60000,
-      options: {
-        trustedConnection: true,
-        trustServerCertificate: true,
-      },
-      pool: {
-        max: 15,
-        min: 1,
-        idleTimeoutMillis: 30000,
-      },
-    } as unknown as sql.config);
+    const pool = new sql.ConnectionPool(buildConfig());
 
     poolPromise = pool.connect().catch((err) => {
       poolPromise = null;
