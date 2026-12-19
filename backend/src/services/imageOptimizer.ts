@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 
@@ -13,8 +14,20 @@ import sharp from 'sharp';
  * (Cache-Control: immutable) devreye girer.
  */
 
-export const IMAGES_DIR = path.resolve(process.cwd(), 'data', 'product-images');
-const CACHE_DIR = path.resolve(process.cwd(), 'data', 'image-cache');
+/**
+ * Vercel gibi sunucusuz ortamlarda uygulama klasörü salt okunurdur.
+ * Bu yüzden kaynak ve önbellek klasörleri os.tmpdir() altına alınır;
+ * yerel geliştirmede eski davranış (data/...) korunur.
+ */
+const IS_SERVERLESS = Boolean(process.env.VERCEL) || Boolean(process.env.AWS_LAMBDA_FUNCTION_NAME);
+export const IMAGES_DIR = process.env.IMAGES_DIR
+  ? path.resolve(process.env.IMAGES_DIR)
+  : IS_SERVERLESS
+    ? path.join(os.tmpdir(), 'ramco-product-images')
+    : path.resolve(process.cwd(), 'data', 'product-images');
+const CACHE_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'ramco-image-cache')
+  : path.resolve(process.cwd(), 'data', 'image-cache');
 
 const WIDTHS = new Set([120, 160, 240, 320, 480, 640, 800, 960, 1200]);
 const DEFAULT_WIDTH = 640;
@@ -39,8 +52,13 @@ let cacheDirReady = false;
 
 async function ensureCacheDir(): Promise<void> {
   if (cacheDirReady) return;
-  await fsp.mkdir(CACHE_DIR, { recursive: true });
-  cacheDirReady = true;
+  try {
+    await fsp.mkdir(CACHE_DIR, { recursive: true });
+    cacheDirReady = true;
+  } catch (err) {
+    // Salt okunur ortamda varyant diske yazılamaz; bellekteki önbellekle devam edilir.
+    console.warn('[imageOptimizer] önbellek klasörü oluşturulamadı:', (err as Error).message);
+  }
 }
 
 export function normalizeWidth(raw: unknown): number {

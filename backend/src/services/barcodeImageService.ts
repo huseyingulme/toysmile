@@ -1,10 +1,55 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { getPool, sql } from '../db/mssql.js';
 import { invalidateCatalogCaches } from '../utils/cache.js';
 
-const IMAGES_DIR = path.resolve(process.cwd(), 'data', 'product-images');
-fs.mkdirSync(IMAGES_DIR, { recursive: true });
+/**
+ * Görsellerin yazıldığı klasör.
+ *
+ * Vercel gibi sunucusuz (serverless) ortamlarda uygulama klasörü SALT OKUNUR
+ * (/var/task) — oraya mkdir/write yapılamaz. Bu yüzden:
+ *  - Vercel'de  : os.tmpdir()  (/tmp — yazılabilir, geçicidir)
+ *  - Yerel/lokal: data/product-images  (kalıcı, eski davranış korunur)
+ *
+ * IMAGES_DIR ortam değişkeniyle elle de ayarlanabilir.
+ */
+function resolveImagesDir(): string {
+  if (process.env.IMAGES_DIR) return path.resolve(process.env.IMAGES_DIR);
+  const isServerless = Boolean(process.env.VERCEL) || process.env.AWS_LAMBDA_FUNCTION_NAME;
+  if (isServerless) return path.join(os.tmpdir(), 'ramco-product-images');
+  return path.resolve(process.cwd(), 'data', 'product-images');
+}
+
+export const IMAGES_DIR = resolveImagesDir();
+
+function ensureImagesDir(): string {
+  try {
+    fs.mkdirSync(IMAGES_DIR, { recursive: true });
+  } catch (err) {
+    // Klasör oluşturulamazsa (salt okunur disk) modül yine de yüklenebilsin;
+    // görsel işlemleri çağrı anında hata verir, uygulama çökmez.
+    console.warn('[barcodeImageService] görsel klasörü oluşturulamadı:', (err as Error).message);
+  }
+  return IMAGES_DIR;
+}
+
+ensureImagesDir();
+
+/** Diske yazma denemesi: salt okunur ortamda sessizce başarısız olur. */
+function tryWriteImage(filename: string, buf: Buffer): boolean {
+  try {
+    ensureImagesDir();
+    fs.writeFileSync(path.join(IMAGES_DIR, filename), buf);
+    return true;
+  } catch (err) {
+    console.warn(
+      '[barcodeImageService] görsel diske yazılamadı (salt okunur ortam olabilir):',
+      (err as Error).message,
+    );
+    return false;
+  }
+}
 
 export interface ResolvedImageInfo {
   productCode: string;
@@ -109,7 +154,7 @@ async function downloadValidImage(
 
       const ext = extFromContentType(contentType, url);
       const filename = `${safeFileSlug(productCode)}.${ext}`;
-      fs.writeFileSync(path.join(IMAGES_DIR, filename), buf);
+      if (!tryWriteImage(filename, buf)) continue;
       return { filename, sourceUrl: url };
     } catch {
       // Sonraki adayı dene
@@ -242,7 +287,9 @@ export async function setManualProductImageFromBase64(
   }
 
   const filename = `${safeFileSlug(productCode)}_custom_${Date.now()}.${ext}`;
-  fs.writeFileSync(path.join(IMAGES_DIR, filename), buf);
+  if (!tryWriteImage(filename, buf)) {
+    throw new Error('Görsel kaydedilemedi: sunucu diski salt okunur (kalıcı depolama gerekli).');
+  }
 
   const pool = await getPool();
   const metaRes = await pool
@@ -342,7 +389,11 @@ export async function clearProductImage(productCode: string): Promise<void> {
   if (filename) {
     const full = path.join(IMAGES_DIR, filename);
     if (fs.existsSync(full)) {
-      fs.unlinkSync(full);
+      try {
+        fs.unlinkSync(full);
+      } catch {
+        // dosya silinemezse (salt okunur) veritabanı kaydı yine temizlenir
+      }
     }
   }
   await pool
