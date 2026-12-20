@@ -33,10 +33,35 @@ export function apiUrl(path: string): string {
   return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
 }
 
+/** Çerez engellenen tarayıcılar (iOS Safari vb.) için token burada tutulur. */
+const TOKEN_KEY = 'toysmile_auth_token';
+
+export function setAuthToken(token: string | null): void {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* localStorage kapalıysa yoksay */
+  }
+}
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
+  }
+  // Token varsa Bearer olarak da gönder (çerez engellenirse oturum düşmesin).
+  const storedToken = getAuthToken();
+  if (storedToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${storedToken}`);
   }
 
   const method = (options.method || 'GET').toUpperCase();

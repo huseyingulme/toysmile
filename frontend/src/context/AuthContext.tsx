@@ -1,5 +1,5 @@
 import { useCallback, useContext, createContext, useEffect, useState, type ReactNode } from 'react';
-import { apiRequest } from '../api/client';
+import { apiRequest, setAuthToken } from '../api/client';
 import type { SafeUser } from '../types';
 
 interface AuthContextValue {
@@ -32,16 +32,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refreshMe]);
 
   const login = async (identifier: string, password: string, rememberMe: boolean) => {
-    const data = await apiRequest<{ user: SafeUser }>('/api/auth/login', {
+    const data = await apiRequest<{ user: SafeUser; token?: string }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ identifier, password, rememberMe }),
     });
+    // Çerez engellenen tarayıcılarda oturumu sürdürmek için token'ı sakla.
+    if (data.token) setAuthToken(data.token);
     setUser(data.user);
     return data.user;
   };
 
   const logout = async () => {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
+    setAuthToken(null);
     setUser(null);
   };
 

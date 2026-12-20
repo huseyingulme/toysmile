@@ -96,7 +96,9 @@ authRouter.post('/login', async (req, res, next) => {
       details: `rememberMe=${rememberMe}`,
     });
 
-    res.json({ user: safeUser });
+    // iOS Safari gibi cross-site çerezi engelleyen tarayıcılar için token
+    // ayrıca gövdede döner; istemci Authorization: Bearer ile gönderir.
+    res.json({ user: safeUser, token });
   } catch (err) {
     next(err);
   }
