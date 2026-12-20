@@ -82,7 +82,6 @@ export function CatalogPage() {
   const brand = searchParams.get('brand') || 'Tümü';
 
   const [searchInput, setSearchInput] = useState(searchParam);
-  const [inStockOnly, setInStockOnly] = useState(false);
   const [sort, setSort] = useState<SortOption>('default');
   const [brandSearch, setBrandSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -132,7 +131,6 @@ export function CatalogPage() {
       if (category !== 'Tümü') qs.set('category', category);
       if (brand !== 'Tümü') qs.set('brand', brand);
       if (isCustomer) {
-        qs.set('inStockOnly', String(inStockOnly));
         qs.set('sort', sort);
       }
 
@@ -187,7 +185,7 @@ export function CatalogPage() {
     } finally {
       setLoading(false);
     }
-  }, [isCustomer, page, pageSize, inStockOnly, searchParam, category, brand, sort]);
+  }, [isCustomer, page, pageSize, searchParam, category, brand, sort]);
 
   useEffect(() => {
     fetchProducts();
@@ -258,12 +256,10 @@ export function CatalogPage() {
   const activeFilterCount =
     (category !== 'Tümü' ? 1 : 0) +
     (brand !== 'Tümü' ? 1 : 0) +
-    (inStockOnly ? 1 : 0) +
     (searchParam ? 1 : 0);
 
   const clearFilters = () => {
     setSearchInput('');
-    setInStockOnly(false);
     setSearchParams(new URLSearchParams());
     setPage(1);
   };
@@ -349,17 +345,6 @@ export function CatalogPage() {
 
         {isCustomer && (
           <div className="-mx-3 mt-2 flex items-center gap-2 overflow-x-auto px-3 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:mt-2.5 sm:flex-wrap sm:px-0">
-            <button
-              type="button"
-              onClick={() => setInStockOnly((v) => !v)}
-              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] font-semibold transition-colors sm:h-10 sm:text-[13px] ${
-                inStockOnly
-                  ? 'border-ink-950 bg-ink-950 text-white'
-                  : 'border-ink-200 text-ink-700 hover:bg-ink-50'
-              }`}
-            >
-              <PackageCheck className="h-4 w-4" /> Sadece stokta
-            </button>
             <div className="relative shrink-0">
                 <ArrowDownUp className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-400" />
                 <select

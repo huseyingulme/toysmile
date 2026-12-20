@@ -305,7 +305,7 @@ export async function getCatalogForCustomer(query: CatalogQuery): Promise<Catalo
       SELECT * FROM CatalogBase
       WHERE (@category = '' OR Category = @category)
         AND (@brand = '' OR Brand = @brand)
-        AND (@inStockOnly = 0 OR StockQuantity > 0)
+        AND StockQuantity > 0
     ),
     Paged AS (
       SELECT
@@ -401,7 +401,7 @@ export async function getCatalogForCustomer(query: CatalogQuery): Promise<Catalo
           SELECT COUNT(*) AS Total FROM CatalogBase
           WHERE (@category = '' OR Category = @category)
             AND (@brand = '' OR Brand = @brand)
-            AND (@inStockOnly = 0 OR HasStock = 1)
+            AND HasStock = 1
           OPTION (RECOMPILE);
         `);
       total = Number(countRes.recordset[0]?.Total ?? 0);
@@ -466,6 +466,22 @@ export async function getPublicCatalog(query: PublicCatalogQuery): Promise<Publi
 
   const result = await req.query(`
     ${barcodeCteSql}
+    StockBalance AS (
+      SELECT
+        sho_StokKodu,
+        SUM(sho_GirisNormal + sho_GirisIade - sho_CikisNormal - sho_CikisIade) AS MikroStock
+      FROM dbo.STOK_HAREKETLERI_OZET
+      GROUP BY sho_StokKodu
+    ),
+    Reserved AS (
+      SELECT
+        oi.ProductCode,
+        SUM(oi.Quantity) AS ReservedQty
+      FROM dbo.B2B_OrderItems oi
+      INNER JOIN dbo.B2B_Orders o ON o.OrderID = oi.OrderID
+      WHERE o.Status IN (${RESERVED_STATUSES_SQL})
+      GROUP BY oi.ProductCode
+    ),
     Paged AS (
       SELECT
         s.sto_kod AS ProductID,
@@ -482,8 +498,11 @@ export async function getPublicCatalog(query: PublicCatalogQuery): Promise<Publi
       LEFT JOIN dbo.B2B_ProductTaxonomy tx ON tx.ProductCode = s.sto_kod
       LEFT JOIN dbo.B2B_ProductBrand pb ON pb.ProductCode = s.sto_kod
       LEFT JOIN dbo.B2B_ProductSettings ps ON ps.ProductCode = s.sto_kod
+      LEFT JOIN StockBalance sb ON sb.sho_StokKodu = s.sto_kod
+      LEFT JOIN Reserved rv ON rv.ProductCode = s.sto_kod
       WHERE s.sto_iptal = 0
         AND s.sto_pasif_fl = 0
+        AND (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0) - COALESCE(rv.ReservedQty, 0)) > 0
         AND (@category = '' OR COALESCE(cc.Name, tx.AutoCategory, ${CATEGORY_SQL}) = @category)
         AND (@brand = '' OR COALESCE(pb.Brand, tx.AutoBrand, N'Diğer Markalar') = @brand)
         ${searchFilterSql}
@@ -740,6 +759,7 @@ export async function quickLookupForCustomer(
         ON fl_def.sfiyat_stokkod = s.sto_kod AND fl_def.sfiyat_listesirano = 1 AND fl_def.sfiyat_iptal = 0
       WHERE s.sto_iptal = 0
         AND s.sto_pasif_fl = 0
+        AND (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0) - COALESCE(rv.ReservedQty, 0)) > 0
         AND (cp.CustomerPrice > 0 OR fl_cust.sfiyat_fiyati > 0 OR fl_def.sfiyat_fiyati > 0)
         AND (
           s.sto_kod LIKE @like
