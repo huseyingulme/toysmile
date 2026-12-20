@@ -76,10 +76,13 @@ authRouter.post('/login', async (req, res, next) => {
       ttlSeconds,
     );
 
+    // API ayrı bir alan adında (tünel) çalıştığında istek cross-site olur;
+    // tarayıcı bu durumda çerez göndermek için SameSite=None + Secure şart koşar.
+    const crossSite = (process.env.CORS_ORIGIN || '').split(',').length > 1;
     res.cookie(AUTH_COOKIE_NAME, token, {
       httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
+      sameSite: crossSite ? 'none' : 'lax',
+      secure: crossSite || process.env.NODE_ENV === 'production',
       maxAge: ttlSeconds * 1000,
       path: '/',
     });
