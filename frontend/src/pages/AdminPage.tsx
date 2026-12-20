@@ -419,6 +419,24 @@ export function AdminPage() {
     }
   };
 
+  const handleChangeUserPassword = async (u: AdminUserRecord) => {
+    const next = window.prompt(`${u.Username} için yeni şifre (en az 6 karakter):`);
+    if (next === null) return;
+    if (next.trim().length < 6) {
+      setError('Şifre en az 6 karakter olmalıdır.');
+      return;
+    }
+    try {
+      await apiRequest(`/api/admin/users/${u.UserID}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ NewPassword: next }),
+      });
+      notify(`${u.Username} şifresi güncellendi.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Şifre güncellenemedi.');
+    }
+  };
+
   const handleToggleUser = async (u: AdminUserRecord) => {
     try {
       await apiRequest(`/api/admin/users/${u.UserID}`, {
@@ -2143,17 +2161,28 @@ export function AdminPage() {
                           {u.LastLoginAt ? formatDateTR(u.LastLoginAt) : '—'}
                         </td>
                         <td className="px-3 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleUser(u)}
-                            className={`rounded-lg px-2.5 py-1 text-[11.5px] font-bold ${
-                              u.IsActive
-                                ? 'bg-emerald-50 text-emerald-700'
-                                : 'bg-ink-100 text-ink-500'
-                            }`}
-                          >
-                            {u.IsActive ? 'Aktif' : 'Pasif'}
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleUser(u)}
+                              disabled={u.Role === 'admin' && u.IsActive}
+                              title={u.Role === 'admin' && u.IsActive ? 'Yönetici hesapları pasife alınamaz.' : undefined}
+                              className={`rounded-lg px-2.5 py-1 text-[11.5px] font-bold ${
+                                u.IsActive
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-ink-100 text-ink-500'
+                              } ${u.Role === 'admin' && u.IsActive ? 'cursor-not-allowed opacity-60' : ''}`}
+                            >
+                              {u.IsActive ? 'Aktif' : 'Pasif'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleChangeUserPassword(u)}
+                              className="rounded-lg border border-ink-200 px-2.5 py-1 text-[11.5px] font-bold text-ink-700 hover:bg-ink-50"
+                            >
+                              Şifre
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}

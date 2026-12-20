@@ -622,6 +622,22 @@ adminRouter.patch('/users/:id', async (req, res, next) => {
       parsed.data.IsActive !== undefined ? parsed.data.IsActive : Boolean(existing.IsActive);
     const nextFullName = parsed.data.FullName ?? existing.FullName;
 
+    // Yönetici hesapları pasife alınamaz (sistem kilidi).
+    if (nextRole === 'admin' && !nextActive) {
+      res.status(400).json({ error: 'Yönetici hesapları pasif duruma alınamaz.' });
+      return;
+    }
+    // Son aktif yönetici de kapatılamaz (kilitlenmeyi önler).
+    if (existing.Role === 'admin' && !nextActive) {
+      const otherAdmins = await pool
+        .request()
+        .query("SELECT COUNT(*) AS c FROM dbo.B2B_Users WHERE Role = 'admin' AND IsActive = 1 AND UserID <> " + userId);
+      if (Number(otherAdmins.recordset[0]?.c ?? 0) === 0) {
+        res.status(400).json({ error: 'Sistemde en az bir aktif yönetici bulunmalıdır.' });
+        return;
+      }
+    }
+
     const reqDb = pool
       .request()
       .input('id', sql.Int, userId)

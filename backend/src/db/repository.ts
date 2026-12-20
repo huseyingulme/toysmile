@@ -62,7 +62,7 @@ function imageSql(codeCol: string, rawUrlCol: string): string {
   return `
   CASE
     WHEN pi.Status = 'found' AND pi.LocalFilename IS NOT NULL
-      THEN CONCAT('/api/catalog/images/', ${codeCol})
+      THEN CONCAT('/api/catalog/images/', ${codeCol}, '?v=', CONVERT(VARCHAR(19), COALESCE(pi.UpdatedAt, '2020-01-01'), 126))
     WHEN ${rawUrlCol} IS NOT NULL AND LTRIM(RTRIM(${rawUrlCol})) <> ''
       THEN LTRIM(RTRIM(${rawUrlCol}))
     ELSE '/products/mikro-default.svg'
