@@ -13,27 +13,40 @@ declare global {
   }
 }
 
-export function extractToken(req: Request): string | null {
-  const cookieToken = req.cookies?.[AUTH_COOKIE_NAME];
-  if (typeof cookieToken === 'string' && cookieToken.length > 0) {
-    return cookieToken;
-  }
+/** İstekteki tüm oturum adaylarını döndürür: Authorization başlığı + çerez.
+ *  Sıra önemli değil; ilk geçerli olan kullanılır (bayat çerez oturumu düşürmesin). */
+export function extractTokens(req: Request): string[] {
+  const tokens: string[] = [];
   const header = req.headers.authorization;
   if (header && header.startsWith('Bearer ')) {
-    return header.slice(7).trim();
+    const bearer = header.slice(7).trim();
+    if (bearer) tokens.push(bearer);
   }
-  return null;
+  const cookieToken = req.cookies?.[AUTH_COOKIE_NAME];
+  if (typeof cookieToken === 'string' && cookieToken.length > 0) {
+    tokens.push(cookieToken);
+  }
+  return tokens;
+}
+
+export function extractToken(req: Request): string | null {
+  return extractTokens(req)[0] ?? null;
 }
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const token = extractToken(req);
-    if (!token) {
+    const tokens = extractTokens(req);
+    if (tokens.length === 0) {
       res.status(401).json({ error: 'Bu işlem için giriş yapmanız gerekmektedir.' });
       return;
     }
 
-    const payload = verifyAuthToken(token);
+    // Birden fazla aday olabilir (bayat çerez + geçerli Bearer); ilk geçerliyi kullan.
+    let payload = null as ReturnType<typeof verifyAuthToken> | null;
+    for (const token of tokens) {
+      payload = verifyAuthToken(token);
+      if (payload) break;
+    }
     if (!payload) {
       res.status(401).json({ error: 'Oturumunuz geçersiz veya süresi dolmuş.' });
       return;
