@@ -3,13 +3,13 @@ import { Link } from 'react-router-dom';
 
 export function Logo({ compact = false, invert = false }: { compact?: boolean; invert?: boolean }) {
   return (
-    <Link to="/catalog" className="group inline-flex items-center gap-2.5" aria-label="RAMCO">
+    <Link to="/catalog" className="group inline-flex items-center gap-2.5" aria-label="TOYSMILE">
       <span
         className={`grid h-8 w-8 place-items-center rounded-[10px] text-[13px] font-extrabold tracking-tight ${
           invert ? 'bg-white text-ink-950' : 'bg-ink-950 text-white'
         }`}
       >
-        R
+        T
       </span>
       <span className={`flex-col leading-none ${compact ? 'flex sm:hidden' : 'flex'}`}>
         <span
@@ -17,7 +17,7 @@ export function Logo({ compact = false, invert = false }: { compact?: boolean; i
             invert ? 'text-white' : 'text-ink-950'
           }`}
         >
-          RAMCO
+          TOYSMILE
         </span>
       </span>
       {!compact && (
@@ -27,7 +27,7 @@ export function Logo({ compact = false, invert = false }: { compact?: boolean; i
               invert ? 'text-white' : 'text-ink-950'
             }`}
           >
-            RAMCO
+            TOYSMILE
           </span>
           <span
             className={`mt-1 text-[10px] font-medium tracking-[0.18em] ${

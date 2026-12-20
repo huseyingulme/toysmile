@@ -3,6 +3,8 @@
  * sınırlı eşzamanlılıkla yapan hafif yardımcılar.
  */
 
+import { apiUrl } from './client';
+
 const resolvedImages = new Map<string, { imageUrl: string; status: 'found' | 'not_found' }>();
 
 export function rememberResolvedImages(
@@ -22,5 +24,5 @@ export function productImageSrc(imageUrl: string, width = 480): string {
   if (!imageUrl) return '/products/mikro-default.svg';
   if (!imageUrl.startsWith('/api/catalog/images/')) return imageUrl;
   const sep = imageUrl.includes('?') ? '&' : '?';
-  return `${imageUrl}${sep}w=${width}`;
+  return apiUrl(`${imageUrl}${sep}w=${width}`);
 }

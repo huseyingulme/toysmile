@@ -22,6 +22,17 @@ export class ApiError extends Error {
 /** Aynı GET isteği eşzamanlı yapılırsa tek isteğe indirir (katalog + görsel istekleri için). */
 const inFlight = new Map<string, Promise<unknown>>();
 
+/** API taban adresi. Boşsa istekler göreli (/api/...) gider.
+ * Build zamanında VITE_API_BASE_URL ile mutlak adres verilebilir (ör. ofis tüneli). */
+export const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+
+/** Göreli /api yolunu taban adresle birleştirir; zaten mutlak olanı değiştirmez. */
+export function apiUrl(path: string): string {
+  if (!path || /^https?:\/\//i.test(path)) return path;
+  if (!API_BASE) return path;
+  return `${API_BASE}${path.startsWith('/') ? '' : '/'}${path}`;
+}
+
 export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
   if (options.body && !headers.has('Content-Type')) {
@@ -32,7 +43,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   const cacheKey = method === 'GET' && !options.body ? path : null;
 
   const run = async (): Promise<T> => {
-    const res = await fetch(path, {
+    const res = await fetch(apiUrl(path), {
       ...options,
       headers,
       credentials: 'include',

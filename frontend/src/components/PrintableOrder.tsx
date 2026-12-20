@@ -80,7 +80,7 @@ export function PrintableOrder({
 
           <div className="pt-1 text-center">
             <div className="text-[15px] font-extrabold uppercase leading-tight tracking-tight text-ink-950">
-              RAMCO
+              TOYSMILE
             </div>
             <div className="text-[15px] font-extrabold uppercase leading-tight tracking-tight text-ink-950">
               Sipariş Listesi

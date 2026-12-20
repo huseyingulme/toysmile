@@ -62,11 +62,11 @@ export function ProductImage({
         ref={imgRef}
         src={shownSrc}
         srcSet={
-          shownSrc.startsWith('/api/catalog/images/')
+          shownSrc.includes('/api/catalog/images/')
             ? `${productImageSrc(src, 320)} 320w, ${productImageSrc(src, 800)} 800w, ${productImageSrc(src, 1200)} 1200w`
             : undefined
         }
-        sizes={shownSrc.startsWith('/api/catalog/images/') ? '(min-width: 1280px) 300px, (min-width: 640px) 33vw, 50vw' : undefined}
+        sizes={shownSrc.includes('/api/catalog/images/') ? '(min-width: 1280px) 300px, (min-width: 640px) 33vw, 50vw' : undefined}
         alt={alt}
         width={width}
         height={width}
