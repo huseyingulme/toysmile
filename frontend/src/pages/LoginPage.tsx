@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Boxes, PackageCheck, ShieldCheck, Truck, Zap } from 'lucide-react';
 import { apiRequest, formatNumberTR } from '../api/client';
 import { ProductImage } from '../components/ProductImage';
@@ -9,6 +9,7 @@ import type { PublicCatalogResponse, PublicProductItem, TaxonomySummary } from '
 
 export function LoginPage() {
   const { user, login } = useAuth();
+  const navigate = useNavigate();
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
@@ -23,9 +24,10 @@ export function LoginPage() {
 
   useEffect(() => {
     if (user) {
-      window.location.replace(user.Role === 'admin' ? '/admin' : '/catalog');
+      // Sayfayı tamamen yenilemek yerine istemci içi yönlendirme yap.
+      navigate(user.Role === 'admin' ? '/admin' : '/catalog', { replace: true });
     }
-  }, [user]);
+  }, [user, navigate]);
 
   useEffect(() => {
     apiRequest<PublicCatalogResponse>('/api/catalog/public/products?page=1&pageSize=8')
