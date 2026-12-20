@@ -28,12 +28,20 @@ export async function createApp() {
   }
 
   const app = express();
-  const corsOrigin = process.env.CORS_ORIGIN || 'http://localhost:5173';
+  // CORS_ORIGIN virgülle birden fazla adres kabul eder (site + tünel + localhost).
+  const corsOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
 
   app.use(compression());
   app.use(
     cors({
-      origin: corsOrigin,
+      origin(origin, callback) {
+        // Origin yoksa (curl, sunucu-sunucu) veya listede varsa izin ver.
+        if (!origin || corsOrigins.includes(origin)) return callback(null, true);
+        return callback(null, false);
+      },
       credentials: true,
     }),
   );
