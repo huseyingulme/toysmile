@@ -57,4 +57,5 @@ export function invalidateCatalogCaches(): void {
   appCache.invalidatePrefix('catalog:');
   appCache.invalidatePrefix('categories:');
   appCache.invalidatePrefix('quick:');
+  appCache.invalidatePrefix('announcements:');
 }

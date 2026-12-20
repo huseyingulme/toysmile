@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Boxes, Lock, PackageCheck, ShieldCheck, Truck, Zap } from 'lucide-react';
+import { ArrowRight, Boxes, PackageCheck, ShieldCheck, Truck, Zap } from 'lucide-react';
 import { apiRequest, formatNumberTR } from '../api/client';
 import { ProductImage } from '../components/ProductImage';
 import { Button, Logo } from '../components/ui';
@@ -262,26 +262,6 @@ export function LoginPage() {
               {!submitting && <ArrowRight className="h-4 w-4" />}
             </Button>
           </form>
-
-          <div className="mt-8 rounded-xl border border-ink-100 bg-ink-50/60 p-4">
-            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400">
-              <Lock className="h-3.5 w-3.5" /> Demo hesaplar
-            </div>
-            <div className="space-y-1.5 text-[12.5px] text-ink-600">
-              <div className="flex justify-between gap-3">
-                <span className="font-mono text-[12px]">musteri_a</span>
-                <span className="font-mono text-[12px] text-ink-400">B2b12345!</span>
-              </div>
-              <div className="flex justify-between gap-3">
-                <span className="font-mono text-[12px]">musteri_b</span>
-                <span className="font-mono text-[12px] text-ink-400">B2b12345!</span>
-              </div>
-              <div className="flex justify-between gap-3 border-t border-ink-200/70 pt-1.5">
-                <span className="font-mono text-[12px]">admin</span>
-                <span className="font-mono text-[12px] text-ink-400">Admin12345!</span>
-              </div>
-            </div>
-          </div>
 
           <div className="mt-8 grid grid-cols-3 gap-2 text-[11px] font-medium text-ink-400">
             <div className="flex items-center gap-1.5">
