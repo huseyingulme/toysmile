@@ -285,7 +285,6 @@ export function AdminPage() {
 
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
-  const [pendingPanelOpen, setPendingPanelOpen] = useState(false);
   const [editUser, setEditUser] = useState<AdminUserRecord | null>(null);
   const [editForm, setEditForm] = useState({
     FullName: '',
@@ -3349,79 +3348,6 @@ export function AdminPage() {
 
           {tab === 'users' && (
             <div className="space-y-5">
-              <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
-                <button
-                  type="button"
-                  onClick={() => setPendingPanelOpen((v) => !v)}
-                  aria-expanded={pendingPanelOpen}
-                  className="mb-3 flex w-full items-center justify-between gap-3 text-left"
-                >
-                  <div>
-                    <div className="flex items-center gap-2 text-[14px] font-extrabold text-ink-950">
-                      <CheckCircle2 className="h-4 w-4 text-amber-700" />
-                      Bekleyen Kullanıcılar
-                      <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] text-white">
-                        {applications.length}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[12px] text-ink-500">
-                      Cari hesap bağlanmamış kayıtlar. Paneli açmak için tıklayın; cari bağlayıp
-                      onaylayabilir veya silebilirsiniz.
-                    </p>
-                  </div>
-                  <ChevronRight
-                    className={`h-5 w-5 shrink-0 text-amber-700 transition-transform ${
-                      pendingPanelOpen ? 'rotate-90' : ''
-                    }`}
-                  />
-                </button>
-                {!pendingPanelOpen ? null : applications.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-amber-200 bg-white px-3 py-6 text-center text-[12.5px] text-ink-400">
-                    Onay bekleyen başvuru yok.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                    {applications.map((u) => (
-                      <div key={u.UserID} className="rounded-xl border border-amber-100 bg-white p-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="text-[13px] font-extrabold text-ink-950">{u.FullName}</div>
-                            <div className="font-mono text-[11px] text-ink-400">{u.Username}</div>
-                            <div className="text-[12px] text-ink-600">{u.Email}</div>
-                          </div>
-                          <div className="text-right text-[11px] text-ink-400">
-                            {u.CreatedAt ? formatDateTR(u.CreatedAt) : '—'}
-                          </div>
-                        </div>
-                        <div className="mt-3">
-                          <CariSelect
-                            customers={customers}
-                            query={cariQuery[String(u.UserID)] || ''}
-                            onQuery={(value) => setCariQuery((prev) => ({ ...prev, [String(u.UserID)]: value }))}
-                            value={approveCari[u.UserID] || ''}
-                            onChange={(code) => {
-                              setApproveCari((prev) => ({ ...prev, [u.UserID]: code }));
-                              setLinkDraft((prev) => ({ ...prev, [u.UserID]: code }));
-                            }}
-                          />
-                        </div>
-                        <div className="mt-3 flex gap-2">
-                          <Button type="button" size="sm" onClick={() => handleApproveUser(u)}>
-                            Onayla ve aktif et
-                          </Button>
-                          <button
-                            type="button"
-                            onClick={() => handleRejectUser(u)}
-                            className="rounded-lg border border-red-200 px-3 py-1.5 text-[12px] font-bold text-red-700 hover:bg-red-50"
-                          >
-                            Reddet
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
 
               <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_340px]">
               <div className="overflow-x-auto rounded-2xl border border-ink-100">
