@@ -2142,7 +2142,7 @@ export function AdminPage() {
               </datalist>
 
               <div className="overflow-x-auto rounded-2xl border border-ink-100">
-                <table className="w-full min-w-[900px] text-[12.5px]">
+                <table className="w-full min-w-[820px] text-[12.5px]">
                   <thead>
                     <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase tracking-wide text-ink-400">
                       <th className="px-3 py-2.5 font-semibold">Ürün</th>
@@ -3357,7 +3357,6 @@ export function AdminPage() {
                       <th className="px-3 py-2.5 font-semibold">Kullanıcı</th>
                       <th className="px-3 py-2.5 font-semibold">Rol</th>
                       <th className="px-3 py-2.5 font-semibold">Cari</th>
-                      <th className="px-3 py-2.5 font-semibold">Son giriş</th>
                       <th className="px-3 py-2.5 font-semibold">Durum</th>
                     </tr>
                   </thead>
@@ -3400,9 +3399,6 @@ export function AdminPage() {
                               </button>
                             </div>
                           )}
-                        </td>
-                        <td className="px-3 py-2.5 text-[11.5px] text-ink-400">
-                          {u.LastLoginAt ? formatDateTR(u.LastLoginAt) : '—'}
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
