@@ -23,6 +23,7 @@ import {
   Shield,
   Upload,
   Users,
+  UserCheck,
   Wallet,
 } from 'lucide-react';
 import { ApiError, apiRequest, formatDateTR, formatNumberTR, formatTRY } from '../api/client';
@@ -57,9 +58,11 @@ type AdminTab =
   | 'announcements'
   | 'images'
   | 'users'
-  | 'audit';
+  | 'pending'
+  | 'audit'
+  | 'finance';
 
-const TABS: Array<{ key: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
+const TABS: Array<{ key: AdminTab; label: string; icon: typeof LayoutDashboard; financeOnly?: boolean }> = [
   { key: 'overview', label: 'Genel Bakış', icon: LayoutDashboard },
   { key: 'orders', label: 'Siparişler', icon: ClipboardList },
   { key: 'customers', label: 'Cariler', icon: Building2 },
@@ -69,8 +72,70 @@ const TABS: Array<{ key: AdminTab; label: string; icon: typeof LayoutDashboard }
   { key: 'announcements', label: 'Duyurular', icon: Megaphone },
   { key: 'images', label: 'Görseller', icon: ImageIcon },
   { key: 'users', label: 'Kullanıcılar', icon: Users },
+  { key: 'pending', label: 'Bekleyen Kullanıcılar', icon: UserCheck },
   { key: 'audit', label: 'İşlem Kayıtları', icon: Activity },
+  { key: 'finance', label: 'Mikro Finans', icon: Wallet, financeOnly: true },
 ];
+
+function isAccountActive(value: unknown): boolean {
+  return value === true || value === 1 || value === '1';
+}
+
+function matchingCustomers(customers: AdminCustomer[], query: string, selectedCode: string) {
+  const q = query.trim().toLocaleLowerCase('tr-TR');
+  const selected = customers.find((c) => c.CustomerCode === selectedCode);
+  const matched = (
+    q
+      ? customers.filter(
+          (c) =>
+            c.CustomerName.toLocaleLowerCase('tr-TR').includes(q) ||
+            c.CustomerCode.toLocaleLowerCase('tr-TR').includes(q),
+        )
+      : customers
+  ).slice(0, 40);
+  if (selected && !matched.some((c) => c.CustomerCode === selected.CustomerCode)) {
+    return [selected, ...matched];
+  }
+  return matched;
+}
+
+function CariSelect({
+  customers,
+  query,
+  onQuery,
+  value,
+  onChange,
+}: {
+  customers: AdminCustomer[];
+  query: string;
+  onQuery: (value: string) => void;
+  value: string;
+  onChange: (code: string) => void;
+}) {
+  const options = matchingCustomers(customers, query, value);
+  return (
+    <div className="space-y-1.5">
+      <input
+        value={query}
+        onChange={(e) => onQuery(e.target.value)}
+        placeholder="Cari kod veya ünvan ara"
+        className="h-9 w-full rounded-lg border border-ink-200 bg-white px-2.5 text-[12.5px] outline-none focus:border-ink-900"
+      />
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-9 w-full rounded-lg border border-ink-200 bg-white px-2 text-[12.5px] outline-none focus:border-ink-900"
+      >
+        <option value="">Cari hesap seçin</option>
+        {options.map((c) => (
+          <option key={c.CustomerCode} value={c.CustomerCode}>
+            {c.CustomerCode} · {c.CustomerName}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
 
 function statusTone(status: OrderStatus) {
   switch (status) {
@@ -139,6 +204,7 @@ export function AdminPage() {
   const [stockProducts, setStockProducts] = useState<AdminStockProduct[]>([]);
   const [stockSearch, setStockSearch] = useState('');
   const [stockPage, setStockPage] = useState(1);
+  const [stockPageSize, setStockPageSize] = useState<12 | 24 | 36>(24);
   const [stockTotalPages, setStockTotalPages] = useState(1);
   const [stockTotal, setStockTotal] = useState(0);
   const [stockAdjDrafts, setStockAdjDrafts] = useState<Record<string, number>>({});
@@ -146,12 +212,81 @@ export function AdminPage() {
   const [imageItems, setImageItems] = useState<AdminImageItem[]>([]);
   const [imageSearch, setImageSearch] = useState('');
   const [imageFilter, setImageFilter] = useState<'all' | 'found' | 'missing' | 'manual'>('all');
+  const [imageSaleFilter, setImageSaleFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [stockSaleFilter, setStockSaleFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [stockCategoryFilter, setStockCategoryFilter] = useState<'all' | 'assigned' | 'unassigned'>('all');
+  const [stockBrandFilter, setStockBrandFilter] = useState<'all' | 'assigned' | 'unassigned'>('all');
+  const [financeAllowed, setFinanceAllowed] = useState(false);
+  const [finKind, setFinKind] = useState<'all' | 'sales' | 'purchases' | 'collections' | 'payments'>('all');
+  const [finSearch, setFinSearch] = useState('');
+  const [finPage, setFinPage] = useState(1);
+  const [finItems, setFinItems] = useState<Array<Record<string, unknown>>>([]);
+  const [finTotal, setFinTotal] = useState(0);
+  const [finLoading, setFinLoading] = useState(false);
+  const [finDetail, setFinDetail] = useState<{
+    header: Record<string, unknown>;
+    items?: Array<Record<string, unknown>>;
+    lines?: Array<Record<string, unknown>>;
+    stockLines?: Array<Record<string, unknown>>;
+    balance?: number;
+  } | null>(null);
+  const [finDetailLoading, setFinDetailLoading] = useState(false);
+
+  const openFinDetail = (row: Record<string, unknown>) => {
+    setFinDetailLoading(true);
+    const params = new URLSearchParams({
+      customerCode: String(row.CustomerCode ?? ''),
+      evrakTip: String(row.EvrakTip ?? 0),
+      evrakNo: String(row.EvrakNo ?? row.DocumentNo ?? row.DocNo ?? ''),
+      date: String(row.Date ?? row.DocDate ?? row.Tarih ?? ''),
+    });
+    fetch(`/api/admin/finance/cari-hareket-detay?${params.toString()}`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (res) setFinDetail(res);
+      })
+      .catch(() => {})
+      .finally(() => setFinDetailLoading(false));
+  };
+
+  useEffect(() => {
+    fetch('/api/admin/finance/access', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : { allowed: false }))
+      .then((res: { allowed?: boolean }) => setFinanceAllowed(Boolean(res?.allowed)))
+      .catch(() => setFinanceAllowed(false));
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'finance' || !financeAllowed) return;
+    setFinLoading(true);
+    const params = new URLSearchParams({
+      scope: finKind,
+      page: String(finPage),
+      pageSize: '25',
+    });
+    if (finSearch.trim()) params.set('search', finSearch.trim());
+    fetch(`/api/admin/finance/cari-hareketler?${params.toString()}`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : { items: [], total: 0 }))
+      .then((res: { items?: Array<Record<string, unknown>>; total?: number }) => {
+        setFinItems(res?.items || []);
+        setFinTotal(res?.total || 0);
+      })
+      .catch(() => {
+        setFinItems([]);
+        setFinTotal(0);
+      })
+      .finally(() => setFinLoading(false));
+  }, [tab, financeAllowed, finKind, finPage, finSearch]);
   const [imagePage, setImagePage] = useState(1);
   const [imageTotalPages, setImageTotalPages] = useState(1);
   const [imageUrlDrafts, setImageUrlDrafts] = useState<Record<string, string>>({});
   const [busyImageCode, setBusyImageCode] = useState<string | null>(null);
 
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [approveCari, setApproveCari] = useState<Record<number, string>>({});
+  const [cariQuery, setCariQuery] = useState<Record<string, string>>({});
+  const [linkDraft, setLinkDraft] = useState<Record<number, string>>({});
   const [newUser, setNewUser] = useState({
     Username: '',
     Email: '',
@@ -236,7 +371,14 @@ export function AdminPage() {
           }
           setPriceDrafts(drafts);
         } else if (activeTab === 'stock') {
-          const qs = new URLSearchParams({ page: String(stockPage), pageSize: '15' });
+          const qs = new URLSearchParams({
+            page: String(stockPage),
+            pageSize: String(stockPageSize),
+          });
+          if (stockSaleFilter === 'active') qs.set('sale', 'active');
+          if (stockSaleFilter === 'inactive') qs.set('sale', 'closed');
+          if (stockCategoryFilter === 'unassigned') qs.set('missing', 'category');
+          else if (stockBrandFilter === 'unassigned') qs.set('missing', 'brand');
           if (stockSearch.trim()) qs.set('search', stockSearch.trim());
           const res = await apiRequest<{
             products: AdminStockProduct[];
@@ -279,12 +421,17 @@ export function AdminPage() {
             '/api/admin/announcements',
           );
           setAnnouncements(res.announcements);
-        } else if (activeTab === 'users') {
+        } else if (activeTab === 'users' || activeTab === 'pending') {
           const [uRes, cRes] = await Promise.all([
-            apiRequest<{ users: AdminUserRecord[] }>('/api/admin/users'),
+            apiRequest<{ users: AdminUserRecord[]; pendingCount: number }>('/api/admin/users'),
             apiRequest<{ customers: AdminCustomer[] }>('/api/admin/customers'),
           ]);
           setUsers(uRes.users);
+          setPendingCount(uRes.pendingCount ?? uRes.users.filter((u) => u.Role !== 'admin' && !isAccountActive(u.IsActive)).length);
+          const drafts: Record<number, string> = {};
+          for (const u of uRes.users) drafts[u.UserID] = u.CustomerCode || '';
+          setApproveCari(drafts);
+          setLinkDraft(drafts);
           setCustomers(cRes.customers);
         } else if (activeTab === 'audit') {
           const res = await apiRequest<{ logs: AuditLogRecord[] }>('/api/admin/audit-logs');
@@ -303,6 +450,13 @@ export function AdminPage() {
       priceSearch,
       selectedCustomerCode,
       stockPage,
+      stockPageSize,
+      stockSaleFilter,
+      stockCategoryFilter,
+      stockBrandFilter,
+      stockSaleFilter,
+      stockCategoryFilter,
+      stockBrandFilter,
       stockSearch,
       imagePage,
       imageFilter,
@@ -314,6 +468,12 @@ export function AdminPage() {
   useEffect(() => {
     loadTabData(tab);
   }, [tab, loadTabData]);
+
+  useEffect(() => {
+    apiRequest<{ pendingCount: number }>('/api/admin/users?scope=pending')
+      .then((res) => setPendingCount(res.pendingCount ?? 0))
+      .catch(() => undefined);
+  }, []);
 
   const searchTimer = useRef<number | null>(null);
   const debouncedSearch = (fn: () => void) => {
@@ -401,7 +561,8 @@ export function AdminPage() {
           ...newUser,
           CustomerCode:
             newUser.Role === 'customer' && newUser.CustomerCode ? newUser.CustomerCode : null,
-          IsActive: true,
+          // Cari seçilmediyse hesap "bekleyen" olarak açılır; onay bölümünden aktif edilir.
+          IsActive: newUser.Role === 'customer' ? Boolean(newUser.CustomerCode) : true,
         }),
       });
       setNewUser({
@@ -438,15 +599,72 @@ export function AdminPage() {
   };
 
   const handleToggleUser = async (u: AdminUserRecord) => {
+    const active = isAccountActive(u.IsActive);
+    if (!active && u.Role !== 'admin' && !(approveCari[u.UserID] || u.CustomerCode)) {
+      setError('Pasif hesabı aktif etmek için başvurular bölümünden cari hesap seçip onaylayın.');
+      return;
+    }
     try {
       await apiRequest(`/api/admin/users/${u.UserID}`, {
         method: 'PATCH',
-        body: JSON.stringify({ IsActive: !u.IsActive }),
+        body: JSON.stringify({
+          IsActive: !active,
+          ...( !active && u.Role !== 'admin'
+            ? { CustomerCode: approveCari[u.UserID] || u.CustomerCode }
+            : {}),
+        }),
       });
-      notify(`${u.Username} giriş yetkisi güncellendi.`);
+      notify(`${u.Username} ${active ? 'pasife alındı' : 'aktif edildi'}.`);
       loadTabData('users');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Kullanıcı güncellenemedi.');
+    }
+  };
+
+  const handleApproveUser = async (u: AdminUserRecord) => {
+    const customerCode = (approveCari[u.UserID] || '').trim();
+    if (!customerCode) {
+      setError('Onaylamak için bir cari hesap seçin.');
+      return;
+    }
+    try {
+      await apiRequest(`/api/admin/users/${u.UserID}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ IsActive: true, CustomerCode: customerCode, Role: 'customer' }),
+      });
+      notify(`${u.FullName} onaylandı ve cari hesaba bağlandı.`);
+      loadTabData('users');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Başvuru onaylanamadı.');
+    }
+  };
+
+  const handleRejectUser = async (u: AdminUserRecord) => {
+    if (!window.confirm(`${u.FullName} başvurusu silinsin mi?`)) return;
+    try {
+      await apiRequest(`/api/admin/users/${u.UserID}`, { method: 'DELETE' });
+      notify(`${u.Username} başvurusu reddedildi.`);
+      loadTabData('users');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Başvuru silinemedi.');
+    }
+  };
+
+  const handleLinkUserCari = async (u: AdminUserRecord) => {
+    const customerCode = (linkDraft[u.UserID] || '').trim();
+    if (u.Role === 'customer' && isAccountActive(u.IsActive) && !customerCode) {
+      setError('Aktif müşteri hesabının cari bağlantısı kaldırılamaz. Önce hesabı pasife alın.');
+      return;
+    }
+    try {
+      await apiRequest(`/api/admin/users/${u.UserID}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ CustomerCode: customerCode || null }),
+      });
+      notify(`${u.Username} cari hesabı güncellendi.`);
+      loadTabData('users');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Cari hesap bağlanamadı.');
     }
   };
 
@@ -859,6 +1077,11 @@ export function AdminPage() {
     [priceCustomers, selectedCustomerCode],
   );
 
+  const applications = useMemo(
+    () => users.filter((u) => u.Role !== 'admin' && !isAccountActive(u.IsActive)),
+    [users],
+  );
+
   return (
     <div>
       <PageHeader
@@ -880,7 +1103,7 @@ export function AdminPage() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[212px_1fr]">
         <aside>
           <nav className="flex gap-1 overflow-x-auto pb-1 no-scrollbar lg:sticky lg:top-[92px] lg:flex-col lg:overflow-visible">
-            {TABS.map((t) => (
+            {TABS.filter((t) => !t.financeOnly || financeAllowed).map((t) => (
               <button
                 key={t.key}
                 type="button"
@@ -893,6 +1116,15 @@ export function AdminPage() {
               >
                 <t.icon className="h-4 w-4" strokeWidth={2.1} />
                 {t.label}
+                {(t.key === 'users' || t.key === 'pending') && pendingCount > 0 && (
+                  <span
+                    className={`ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      tab === t.key ? 'bg-white text-ink-950' : 'bg-amber-500 text-white'
+                    }`}
+                  >
+                    {pendingCount}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -902,6 +1134,84 @@ export function AdminPage() {
           {error && (
             <div className="mb-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] font-medium text-red-700">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> {error}
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1041,6 +1351,84 @@ export function AdminPage() {
                   </div>
                 </div>
               </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1129,6 +1517,84 @@ export function AdminPage() {
                   </tbody>
                 </table>
               </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1214,6 +1680,84 @@ export function AdminPage() {
                   </tbody>
                 </table>
               </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1333,6 +1877,84 @@ export function AdminPage() {
                   </Button>
                 </div>
               </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1358,6 +1980,86 @@ export function AdminPage() {
               </span>
               </div>
 
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1 rounded-xl border border-ink-200 bg-ink-50/60 p-0.5">
+                  {(
+                    [
+                      ['all', 'Tümü'],
+                      ['active', 'Satışta'],
+                      ['inactive', 'Satışa kapalı'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setStockSaleFilter(key);
+                        setStockPage(1);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11.5px] font-semibold ${
+                        stockSaleFilter === key
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-ink-600 hover:bg-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1 rounded-xl border border-ink-200 bg-ink-50/60 p-0.5">
+                  {(
+                    [
+                      ['all', 'Kategori: Tümü'],
+                      ['assigned', 'Kategorili'],
+                      ['unassigned', 'Kategorisiz'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setStockCategoryFilter(key);
+                        setStockPage(1);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11.5px] font-semibold ${
+                        stockCategoryFilter === key
+                          ? 'bg-ink-950 text-white'
+                          : 'text-ink-600 hover:bg-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1 rounded-xl border border-ink-200 bg-ink-50/60 p-0.5">
+                  {(
+                    [
+                      ['all', 'Marka: Tümü'],
+                      ['assigned', 'Markalı'],
+                      ['unassigned', 'Markasız'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setStockBrandFilter(key);
+                        setStockPage(1);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 text-[11.5px] font-semibold ${
+                        stockBrandFilter === key
+                          ? 'bg-brand-600 text-white'
+                          : 'text-ink-600 hover:bg-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <datalist id="brandOptions">
                 {allBrands.map((b) => (
                   <option key={b.Name} value={b.Name} />
@@ -1378,7 +2080,15 @@ export function AdminPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {stockProducts.map((p) => (
+                    {stockProducts
+                      .filter((p) => {
+                        const hasCat = Boolean(p.Category && p.Category !== 'Genel');
+                        if (stockCategoryFilter === 'assigned' && !hasCat) return false;
+                        const hasBrand = Boolean(p.Brand && p.Brand !== 'Diğer Markalar');
+                        if (stockBrandFilter === 'assigned' && !hasBrand) return false;
+                        return true;
+                      })
+                      .map((p) => (
                       <tr key={p.ProductCode} className="border-b border-ink-50 last:border-0">
                         <td className="max-w-[420px] px-3 py-2">
                           <div className="truncate font-semibold text-ink-900">{p.ProductName}</div>
@@ -1491,8 +2201,29 @@ export function AdminPage() {
                 </table>
               </div>
 
-              <div className="flex items-center justify-between text-[12.5px] text-ink-500">
-                <span>Sayfa {stockPage} / {stockTotalPages}</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-ink-500">
+                <div className="flex items-center gap-2">
+                  <span>Sayfa {stockPage} / {stockTotalPages}</span>
+                  <div className="flex items-center gap-1 rounded-lg border border-ink-200 bg-ink-50/60 p-0.5">
+                    {([12, 24, 36] as const).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => {
+                          setStockPageSize(sz);
+                          setStockPage(1);
+                        }}
+                        className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                          stockPageSize === sz
+                            ? 'bg-ink-950 text-white'
+                            : 'text-ink-600 hover:bg-white'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="flex gap-1.5">
                   <Button
                     size="sm"
@@ -1512,6 +2243,84 @@ export function AdminPage() {
                   </Button>
                 </div>
               </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1780,6 +2589,84 @@ export function AdminPage() {
                   </table>
                 </div>
               </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1970,6 +2857,84 @@ export function AdminPage() {
                       : 'Taslak olarak kaydet'}
                 </Button>
               </form>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -2013,10 +2978,39 @@ export function AdminPage() {
                     {label}
                   </button>
                 ))}
+                <div className="flex items-center gap-1 rounded-xl border border-ink-200 bg-ink-50/60 p-0.5">
+                  {(
+                    [
+                      ['all', 'Tümü'],
+                      ['active', 'Satışta'],
+                      ['inactive', 'Satışa kapalı'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setImageSaleFilter(key)}
+                      className={`rounded-lg px-2 py-1 text-[11.5px] font-semibold ${
+                        imageSaleFilter === key
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-ink-600 hover:bg-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4">
-                {imageItems.map((it) => (
+                {imageItems
+                  .filter((it) => {
+                    const active = (it as { B2BActive?: boolean }).B2BActive ?? true;
+                    if (imageSaleFilter === 'active') return active;
+                    if (imageSaleFilter === 'inactive') return !active;
+                    return true;
+                  })
+                  .map((it) => (
                   <div key={it.ProductCode} className="rounded-2xl border border-ink-100 p-2.5">
                     <ProductImage
                       src={it.ProductImage}
@@ -2128,13 +3122,223 @@ export function AdminPage() {
                   </Button>
                 </div>
               </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'pending' && (
+            <div className="space-y-5">
+              <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-[14px] font-extrabold text-ink-950">
+                      <UserCheck className="h-4 w-4 text-amber-700" />
+                      Bekleyen Kullanıcılar
+                      <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] text-white">
+                        {applications.length}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[12px] text-ink-500">
+                      Cari hesabı bağlanmamış, onay bekleyen müşteri kayıtları. Cari seçip onaylayınca
+                      hesap aktif olur ve giriş yapabilir.
+                    </p>
+                  </div>
+                </div>
+                {applications.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-amber-200 bg-white px-3 py-6 text-center text-[12.5px] text-ink-400">
+                    Bekleyen kullanıcı yok.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    {applications.map((u) => (
+                      <div key={u.UserID} className="rounded-xl border border-amber-100 bg-white p-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-[13px] font-extrabold text-ink-950">{u.FullName}</div>
+                            <div className="font-mono text-[11px] text-ink-400">{u.Username}</div>
+                            <div className="text-[12px] text-ink-600">{u.Email}</div>
+                          </div>
+                          <div className="text-right text-[11px] text-ink-400">
+                            {u.CreatedAt ? formatDateTR(u.CreatedAt) : '—'}
+                          </div>
+                        </div>
+                        <div className="mt-3">
+                          <CariSelect
+                            customers={customers}
+                            query={cariQuery[String(u.UserID)] || ''}
+                            onQuery={(value) => setCariQuery((prev) => ({ ...prev, [String(u.UserID)]: value }))}
+                            value={approveCari[u.UserID] || ''}
+                            onChange={(code) => {
+                              setApproveCari((prev) => ({ ...prev, [u.UserID]: code }));
+                              setLinkDraft((prev) => ({ ...prev, [u.UserID]: code }));
+                            }}
+                          />
+                        </div>
+                        <div className="mt-3 flex gap-2">
+                          <Button type="button" size="sm" onClick={() => handleApproveUser(u)}>
+                            Onayla ve aktif et
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() => handleRejectUser(u)}
+                            className="rounded-lg border border-red-200 px-3 py-1.5 text-[12px] font-bold text-red-700 hover:bg-red-50"
+                          >
+                            Reddet
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           )}
 
           {tab === 'users' && (
-            <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_340px]">
+            <div className="space-y-5">
+              <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-[14px] font-extrabold text-ink-950">
+                      <CheckCircle2 className="h-4 w-4 text-amber-700" />
+                      Başvurular
+                      <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] text-white">
+                        {applications.length}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[12px] text-ink-500">
+                      Pasif kayıtlar cari hesap bağlandıktan sonra aktif olur ve giriş yapabilir.
+                    </p>
+                  </div>
+                </div>
+                {applications.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-amber-200 bg-white px-3 py-6 text-center text-[12.5px] text-ink-400">
+                    Onay bekleyen başvuru yok.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                    {applications.map((u) => (
+                      <div key={u.UserID} className="rounded-xl border border-amber-100 bg-white p-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-[13px] font-extrabold text-ink-950">{u.FullName}</div>
+                            <div className="font-mono text-[11px] text-ink-400">{u.Username}</div>
+                            <div className="text-[12px] text-ink-600">{u.Email}</div>
+                          </div>
+                          <div className="text-right text-[11px] text-ink-400">
+                            {u.CreatedAt ? formatDateTR(u.CreatedAt) : '—'}
+                          </div>
+                        </div>
+                        <div className="mt-3">
+                          <CariSelect
+                            customers={customers}
+                            query={cariQuery[String(u.UserID)] || ''}
+                            onQuery={(value) => setCariQuery((prev) => ({ ...prev, [String(u.UserID)]: value }))}
+                            value={approveCari[u.UserID] || ''}
+                            onChange={(code) => {
+                              setApproveCari((prev) => ({ ...prev, [u.UserID]: code }));
+                              setLinkDraft((prev) => ({ ...prev, [u.UserID]: code }));
+                            }}
+                          />
+                        </div>
+                        <div className="mt-3 flex gap-2">
+                          <Button type="button" size="sm" onClick={() => handleApproveUser(u)}>
+                            Onayla ve aktif et
+                          </Button>
+                          <button
+                            type="button"
+                            onClick={() => handleRejectUser(u)}
+                            className="rounded-lg border border-red-200 px-3 py-1.5 text-[12px] font-bold text-red-700 hover:bg-red-50"
+                          >
+                            Reddet
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_340px]">
               <div className="overflow-x-auto rounded-2xl border border-ink-100">
-                <table className="w-full min-w-[640px] text-[12.5px]">
+                <table className="w-full min-w-[980px] text-[12.5px]">
                   <thead>
                     <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase tracking-wide text-ink-400">
                       <th className="px-3 py-2.5 font-semibold">Kullanıcı</th>
@@ -2156,7 +3360,34 @@ export function AdminPage() {
                             {u.Role === 'admin' ? 'Yönetici' : 'Müşteri'}
                           </Badge>
                         </td>
-                        <td className="px-3 py-2.5 text-ink-500">{u.CustomerName || '—'}</td>
+                        <td className="px-3 py-2.5">
+                          {u.Role === 'admin' ? (
+                            <span className="text-ink-400">—</span>
+                          ) : (
+                            <div className="min-w-[220px] space-y-1.5">
+                              <div className="text-[11px] font-semibold text-ink-500">
+                                {u.CustomerName || 'Cari bağlı değil'}
+                              </div>
+                              <CariSelect
+                                customers={customers}
+                                query={cariQuery[`link-${u.UserID}`] || ''}
+                                onQuery={(value) =>
+                                  setCariQuery((prev) => ({ ...prev, [`link-${u.UserID}`]: value }))
+                                }
+                                value={linkDraft[u.UserID] || ''}
+                                onChange={(code) => setLinkDraft((prev) => ({ ...prev, [u.UserID]: code }))}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleLinkUserCari(u)}
+                                disabled={(linkDraft[u.UserID] || '') === (u.CustomerCode || '')}
+                                className="inline-flex items-center gap-1 rounded-lg border border-ink-200 px-2 py-1 text-[11px] font-bold text-ink-700 hover:bg-ink-50 disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                <Link2 className="h-3 w-3" /> Cari bağla
+                              </button>
+                            </div>
+                          )}
+                        </td>
                         <td className="px-3 py-2.5 text-[11.5px] text-ink-400">
                           {u.LastLoginAt ? formatDateTR(u.LastLoginAt) : '—'}
                         </td>
@@ -2165,15 +3396,19 @@ export function AdminPage() {
                             <button
                               type="button"
                               onClick={() => handleToggleUser(u)}
-                              disabled={u.Role === 'admin' && u.IsActive}
-                              title={u.Role === 'admin' && u.IsActive ? 'Yönetici hesapları pasife alınamaz.' : undefined}
-                              className={`rounded-lg px-2.5 py-1 text-[11.5px] font-bold ${
-                                u.IsActive
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : 'bg-ink-100 text-ink-500'
-                              } ${u.Role === 'admin' && u.IsActive ? 'cursor-not-allowed opacity-60' : ''}`}
+                              disabled={u.Role === 'admin' && isAccountActive(u.IsActive)}
+                              title={
+                                u.Role === 'admin' && isAccountActive(u.IsActive)
+                                  ? 'Yönetici hesapları pasife alınamaz.'
+                                  : undefined
+                              }
+                              className={`rounded-lg px-2.5 py-1 text-[11.5px] font-bold transition-colors ${
+                                isAccountActive(u.IsActive)
+                                  ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                  : 'border border-amber-200 bg-amber-50 text-amber-800 hover:bg-emerald-600 hover:text-white'
+                              } ${u.Role === 'admin' && isAccountActive(u.IsActive) ? 'cursor-not-allowed opacity-60' : ''}`}
                             >
-                              {u.IsActive ? 'Aktif' : 'Pasif'}
+                              {isAccountActive(u.IsActive) ? 'Aktif' : 'Pasif · Onayla'}
                             </button>
                             <button
                               type="button"
@@ -2223,24 +3458,110 @@ export function AdminPage() {
                   <option value="admin">Yönetici</option>
                 </select>
                 {newUser.Role === 'customer' && (
-                  <select
-                    value={newUser.CustomerCode}
-                    onChange={(e) => setNewUser((prev) => ({ ...prev, CustomerCode: e.target.value }))}
-                    required
-                    className="h-9 w-full rounded-lg border border-ink-200 px-2 text-[12.5px] outline-none focus:border-ink-900"
-                  >
-                    <option value="">Cari seçin</option>
-                    {customers.map((c) => (
-                      <option key={c.CustomerCode} value={c.CustomerCode}>
-                        {c.CustomerName}
-                      </option>
-                    ))}
-                  </select>
+                  <>
+                    <select
+                      value={newUser.CustomerCode}
+                      onChange={(e) => setNewUser((prev) => ({ ...prev, CustomerCode: e.target.value }))}
+                      className="h-9 w-full rounded-lg border border-ink-200 px-2 text-[12.5px] outline-none focus:border-ink-900"
+                    >
+                      <option value="">Cari seçin (sonra da bağlanabilir)</option>
+                      {customers.map((c) => (
+                        <option key={c.CustomerCode} value={c.CustomerCode}>
+                          {c.CustomerName}
+                        </option>
+                      ))}
+                    </select>
+                    {!newUser.CustomerCode && (
+                      <p className="text-[11.5px] text-amber-700">
+                        Cari seçilmezse hesap <b>bekleyen</b> olarak açılır; Bekleyen Kullanıcılar
+                        bölümünden cari bağlayıp onaylayabilirsiniz.
+                      </p>
+                    )}
+                  </>
                 )}
                 <Button type="submit" size="sm" className="w-full">
                   Kullanıcı oluştur
                 </Button>
               </form>
+              </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -2288,12 +3609,387 @@ export function AdminPage() {
                   ))}
                 </tbody>
               </table>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
           {tab === 'users' && users.length === 0 && !busy && (
             <div className="mt-4">
               <EmptyState icon={<Shield className="h-6 w-6" />} title="Kullanıcı yok" />
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {tab === 'finance' && financeAllowed && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1 rounded-xl border border-ink-200 bg-ink-50/60 p-0.5">
+                  {(
+                    [
+                      ['all', 'Tümü'],
+                      ['sales', 'Satışlar'],
+                      ['purchases', 'Alışlar'],
+                      ['collections', 'Tahsilat (Alınan Ödeme)'],
+                      ['payments', 'Tediye (Yapılan Ödeme)'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setFinKind(key);
+                        setFinPage(1);
+                      }}
+                      className={`rounded-lg px-2.5 py-1.5 text-[12px] font-semibold ${
+                        finKind === key
+                          ? 'bg-ink-950 text-white'
+                          : 'text-ink-600 hover:bg-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-64">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-400" />
+                  <input
+                    value={finSearch}
+                    onChange={(e) => {
+                      setFinSearch(e.target.value);
+                      setFinPage(1);
+                    }}
+                    placeholder="Cari, belge no, açıklama..."
+                    className="h-9 w-full rounded-xl border border-ink-200 pl-9 pr-3 text-[12.5px] outline-none focus:border-ink-900"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-2xl border border-ink-100">
+                <table className="w-full min-w-[780px] text-[12.5px]">
+                  <thead>
+                    <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase tracking-wide text-ink-400">
+                      <th className="px-3 py-2.5 font-semibold">Tarih</th>
+                      <th className="px-3 py-2.5 font-semibold">Evrak Türü</th>
+                      <th className="px-3 py-2.5 font-semibold">Belge No</th>
+                      <th className="px-3 py-2.5 font-semibold">Cari</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Borç</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Alacak</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Detay</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {finLoading ? (
+                      <tr>
+                        <td colSpan={6} className="px-3 py-6 text-center text-ink-400">
+                          Yükleniyor...
+                        </td>
+                      </tr>
+                    ) : finItems.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-3 py-6 text-center text-ink-400">
+                          Kayıt bulunamadı.
+                        </td>
+                      </tr>
+                    ) : (
+                      finItems.map((row, idx) => (
+                        <tr
+                          key={idx}
+                          onClick={() => openFinDetail(row)}
+                          className="cursor-pointer border-b border-ink-50 last:border-0 hover:bg-amber-50/50"
+                        >
+                          <td className="px-3 py-2 text-[11.5px] text-ink-500">
+                            {row.DocDate || row.Date || row.Tarih
+                              ? formatDateTR(String(row.DocDate || row.Date || row.Tarih))
+                              : '—'}
+                          </td>
+                          <td className="px-3 py-2 font-semibold text-ink-800">
+                            {String(row.EvrakTypeName || '—')}
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11.5px] text-ink-600">
+                            {String(row.DocNo || row.DocumentNo || row.BelgeNo || '—')}
+                          </td>
+                          <td className="max-w-[260px] truncate px-3 py-2 text-ink-700">
+                            {String(row.CustomerName || row.CustomerCode || '—')}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular font-semibold text-ink-950">
+                            {Number(row.Debit || 0) > 0 ? formatTRY(Number(row.Debit)) : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular font-semibold text-emerald-700">
+                            {Number(row.Credit || 0) > 0 ? formatTRY(Number(row.Credit)) : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openFinDetail(row);
+                              }}
+                              className="rounded-lg border border-ink-200 bg-white px-2.5 py-1 text-[11.5px] font-bold text-ink-700 hover:bg-ink-950 hover:text-white"
+                            >
+                              Detay
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex items-center justify-between text-[12px] text-ink-500">
+                <span>Toplam {formatNumberTR(finTotal)} kayıt</span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={finPage <= 1}
+                    onClick={() => setFinPage((p) => Math.max(1, p - 1))}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <span>Sayfa {finPage}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={finPage * 25 >= finTotal}
+                    onClick={() => setFinPage((p) => p + 1)}
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+              {finDetailLoading && (
+                <div className="text-[12px] text-ink-500">Evrak detayı yükleniyor...</div>
+              )}
+
+              {finDetail && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setFinDetail(null)}>
+                  <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-between border-b border-ink-100 pb-3">
+                      <div>
+                        <div className="text-[15px] font-extrabold text-ink-950">
+                          {String(finDetail.header?.EvrakTypeName || 'Evrak Detayı')}
+                        </div>
+                        <div className="text-[12px] text-ink-500">
+                          {String(finDetail.header?.CustomerName || finDetail.header?.CustomerCode || '')} · Belge: {String(finDetail.header?.DocNo || '—')}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFinDetail(null)}
+                        className="rounded-lg border border-ink-200 px-2.5 py-1 text-[12px] font-bold text-ink-600 hover:bg-ink-50"
+                      >
+                        Kapat
+                      </button>
+                    </div>
+
+                    {(() => {
+                      const detailLines = finDetail.items || finDetail.lines || finDetail.stockLines || [];
+                      return detailLines.length > 0 ? (
+                      <div className="mt-4 overflow-x-auto rounded-xl border border-ink-100">
+                        <table className="w-full text-[12px]">
+                          <thead>
+                            <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase text-ink-400">
+                              <th className="px-3 py-2 font-semibold">Ürün</th>
+                              <th className="px-3 py-2 text-right font-semibold">Miktar</th>
+                              <th className="px-3 py-2 text-right font-semibold">Birim Fiyat</th>
+                              <th className="px-3 py-2 text-right font-semibold">İskonto</th>
+                              <th className="px-3 py-2 text-right font-semibold">KDV</th>
+                              <th className="px-3 py-2 text-right font-semibold">Tutar</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {detailLines.map((it, i) => (
+                              <tr key={i} className="border-b border-ink-50 last:border-0">
+                                <td className="px-3 py-2 font-semibold text-ink-800">
+                                  {String(it.ProductName || it.ProductCode || '—')}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">{formatNumberTR(Number(it.Quantity || 0))}</td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(
+                                    Number(it.UnitPrice || 0) ||
+                                      (Number(it.Quantity || 0) > 0
+                                        ? Number(it.Amount ?? it.Total ?? 0) / Number(it.Quantity)
+                                        : 0),
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular text-amber-700">
+                                  {formatTRY(Number(it.Discount ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular">
+                                  {formatTRY(Number(it.TaxAmount ?? it.Vat ?? 0))}
+                                </td>
+                                <td className="px-3 py-2 text-right tabular font-bold text-ink-950">
+                                  {formatTRY(Number(it.Amount ?? it.Total ?? 0))}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <div className="mt-4 rounded-xl bg-ink-50 p-3 text-[12px] text-ink-500">
+                        Bu evrak için stok kalemi bulunamadı.
+                      </div>
+                    );
+                    })()}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

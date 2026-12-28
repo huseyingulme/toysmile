@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import * as XLSX from 'xlsx';
 import { z } from 'zod';
 import { getPool, sql } from '../db/mssql.js';
 import {
@@ -26,12 +27,38 @@ import {
   syncCategoriesFromMikro,
 } from '../services/categoryService.js';
 import { ensureProductTaxonomySynced } from '../services/taxonomyService.js';
+import {
+  getCariBakiyeler,
+  getCariHareketler,
+  getCekSenetler,
+  getFinanceDetail,
+  getFinanceOverview,
+  getFinanceSummary,
+  getStokHareketler,
+  type FinanceScope,
+} from '../services/mikroFinanceService.js';
 import { invalidateCatalogCaches } from '../utils/cache.js';
 import { hashPassword } from '../utils/crypto.js';
 
 export const adminRouter = Router();
 
 adminRouter.use(requireAuth, requireAdmin);
+
+/** Mikro finans ekranları (cari hareket, tahsilat/tediye, satış/alış) yalnızca
+ *  bu kullanıcı adına açıktır; diğer yöneticiler 403 alır. */
+const FINANCE_ONLY_USERNAME = (process.env.FINANCE_ONLY_USERNAME || 'huseyin').toLocaleLowerCase('tr');
+function financeAllowed(username: string): boolean {
+  const u = username.toLocaleLowerCase('tr');
+  return FINANCE_ONLY_USERNAME.split(',').map((x) => x.trim()).includes(u);
+}
+
+function requireFinanceAccess(req: import('express').Request, res: import('express').Response, next: import('express').NextFunction): void {
+  if (!financeAllowed(String(req.auth?.Username ?? ''))) {
+    res.status(403).json({ error: 'Bu ekran yalnızca yetkili kullanıcıya açıktır.' });
+    return;
+  }
+  next();
+}
 
 adminRouter.get('/overview', async (_req, res, next) => {
   try {
@@ -130,6 +157,177 @@ adminRouter.patch('/orders/:id/status', async (req, res, next) => {
       res.status(err.statusCode).json({ error: err.message });
       return;
     }
+    next(err);
+  }
+});
+
+// Sipariş silme (yönetici): kalemler ON DELETE CASCADE ile birlikte silinir.
+// Silme geri alınamaz; audit log'a sipariş numarası ve tutarı yazılır.
+adminRouter.delete('/orders/:id', async (req, res, next) => {
+  const orderId = Number(req.params.id);
+  if (!Number.isInteger(orderId) || orderId <= 0) {
+    res.status(400).json({ error: 'Geçersiz sipariş ID.' });
+    return;
+  }
+
+  try {
+    const pool = await getPool();
+    const foundRes = await pool
+      .request()
+      .input('id', sql.Int, orderId)
+      .query(
+        'SELECT OrderID, OrderNumber, CustomerCode, CustomerName, Status, GrandTotal FROM dbo.B2B_Orders WHERE OrderID = @id',
+      );
+    const order = foundRes.recordset[0] as
+      | {
+          OrderID: number;
+          OrderNumber: string;
+          CustomerCode: string;
+          CustomerName: string;
+          Status: string;
+          GrandTotal: number;
+        }
+      | undefined;
+    if (!order) {
+      res.status(404).json({ error: 'Sipariş bulunamadı.' });
+      return;
+    }
+
+    await pool.request().input('id', sql.Int, orderId).query('DELETE FROM dbo.B2B_Orders WHERE OrderID = @id');
+
+    await writeAuditLog({
+      userId: req.auth!.UserID,
+      customerCode: order.CustomerCode,
+      action: 'ORDER_DELETED',
+      entityType: 'Order',
+      entityId: order.OrderNumber,
+      details: `${order.CustomerName} · ${order.Status} · ${Number(order.GrandTotal).toFixed(2)} TRY`,
+    });
+
+    res.json({ ok: true, orderId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Mikro finans ekranları (yalnızca yetkili kullanıcı: FINANCE_ONLY_USERNAME)
+// ---------------------------------------------------------------------------
+
+/** Kullanıcının finans ekranlarına erişimi var mı? (frontend sekmeyi buna göre gösterir) */
+adminRouter.get('/finance/access', (req, res) => {
+  res.json({ allowed: financeAllowed(String(req.auth?.Username ?? '')) });
+});
+
+adminRouter.get('/finance/summary', requireFinanceAccess, async (_req, res, next) => {
+  try {
+    res.json(await getFinanceSummary());
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.get('/finance/cek-senetler', requireFinanceAccess, async (req, res, next) => {
+  try {
+    const q = req.query;
+    res.json(
+      await getCekSenetler({
+        search: typeof q.search === 'string' ? q.search.trim() : '',
+        page: Math.max(1, Number(q.page || 1)),
+        pageSize: Math.min(200, Math.max(1, Number(q.pageSize || 25))),
+      }),
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+/** Mikro "her şey" paneli: KPI'lar, evrak tipleri, aylık akış, KDV, kasa/banka. */
+adminRouter.get('/finance/overview', requireFinanceAccess, async (_req, res, next) => {
+  try {
+    res.json(await getFinanceOverview());
+  } catch (err) {
+    next(err);
+  }
+});
+
+function financeQuery(req: import('express').Request) {
+  const q = req.query;
+  const scopeRaw = typeof q.scope === 'string' ? q.scope : 'all';
+  const scope: FinanceScope = (
+    ['all', 'sales', 'purchases', 'collections', 'payments'] as FinanceScope[]
+  ).includes(scopeRaw as FinanceScope)
+    ? (scopeRaw as FinanceScope)
+    : 'all';
+  return {
+    scope,
+    search: typeof q.search === 'string' ? q.search.trim() : '',
+    from: typeof q.from === 'string' && q.from ? q.from : null,
+    to: typeof q.to === 'string' && q.to ? q.to : null,
+    customerCode: typeof q.customerCode === 'string' && q.customerCode ? q.customerCode : null,
+    page: Math.max(1, Number(q.page || 1)),
+    pageSize: Math.min(200, Math.max(1, Number(q.pageSize || 25))),
+  };
+}
+
+adminRouter.get('/finance/cari-hareketler', requireFinanceAccess, async (req, res, next) => {
+  try {
+    res.json(await getCariHareketler(financeQuery(req)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.get('/finance/cari-hareket-detay', requireFinanceAccess, async (req, res, next) => {
+  try {
+    const q = req.query;
+    const detail = await getFinanceDetail({
+      customerCode: String(q.customerCode ?? ''),
+      evrakTip: Number(q.evrakTip ?? 0),
+      evrakNo: String(q.evrakNo ?? ''),
+      date: String(q.date ?? ''),
+    });
+    if (!detail) {
+      res.status(404).json({ error: 'Hareket bulunamadı.' });
+      return;
+    }
+    res.json(detail);
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.get('/finance/cari-bakiyeler', requireFinanceAccess, async (req, res, next) => {
+  try {
+    const q = req.query;
+    res.json(
+      await getCariBakiyeler({
+        search: typeof q.search === 'string' ? q.search.trim() : '',
+        sort: q.sort === 'credit' ? 'credit' : 'debit',
+        page: Math.max(1, Number(q.page || 1)),
+        pageSize: Math.min(200, Math.max(1, Number(q.pageSize || 25))),
+      }),
+    );
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.get('/finance/stok-hareketler', requireFinanceAccess, async (req, res, next) => {
+  try {
+    const q = req.query;
+    const direction = q.direction === 'in' || q.direction === 'out' ? q.direction : 'all';
+    res.json(
+      await getStokHareketler({
+        search: typeof q.search === 'string' ? q.search.trim() : '',
+        from: typeof q.from === 'string' && q.from ? q.from : null,
+        to: typeof q.to === 'string' && q.to ? q.to : null,
+        direction,
+        page: Math.max(1, Number(q.page || 1)),
+        pageSize: Math.min(200, Math.max(1, Number(q.pageSize || 25))),
+      }),
+    );
+  } catch (err) {
     next(err);
   }
 });
@@ -361,6 +559,12 @@ adminRouter.put('/prices', async (req, res, next) => {
 adminRouter.get('/stock', async (req, res, next) => {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    // 'closed': yalnız satışa kapalı ürünler (B2B_ProductSettings.B2BActive = 0)
+    const saleFilter =
+      req.query.sale === 'closed' || req.query.sale === 'active' ? req.query.sale : 'all';
+    // 'missing' = 'category' (kategorisi belirlenmemiş) | 'brand' (markası belirlenmemiş)
+    const missing =
+      req.query.missing === 'category' || req.query.missing === 'brand' ? req.query.missing : '';
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(50, Math.max(1, Number(req.query.pageSize || 20)));
     const offset = (page - 1) * pageSize;
@@ -369,6 +573,8 @@ adminRouter.get('/stock', async (req, res, next) => {
     const resDb = await pool
       .request()
       .input('search', sql.NVarChar(200), search ? `%${search}%` : '')
+      .input('saleFilter', sql.NVarChar(20), saleFilter)
+      .input('missing', sql.NVarChar(20), missing)
       .input('offset', sql.Int, offset)
       .input('pageSize', sql.Int, pageSize)
       .query(`
@@ -417,7 +623,26 @@ adminRouter.get('/stock', async (req, res, next) => {
         LEFT JOIN Reserved rv ON rv.ProductCode = s.sto_kod
         LEFT JOIN dbo.B2B_ProductSettings ps ON ps.ProductCode = s.sto_kod
         WHERE s.sto_iptal = 0 AND s.sto_pasif_fl = 0
+          AND (
+            @saleFilter = 'all'
+            -- 'closed' = satışta olmayanlar: B2B'de kapatılmış YA DA Mikro stoğu 0/eksi
+            OR (@saleFilter = 'closed'
+                AND (COALESCE(ps.B2BActive, 1) = 0
+                     OR (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0)) <= 0))
+            -- 'active' = satışta olanlar: B2B'de açık VE stoğu var
+            OR (@saleFilter = 'active'
+                AND COALESCE(ps.B2BActive, 1) = 1
+                AND (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0)) > 0)
+          )
           AND (@search = '' OR s.sto_kod LIKE @search OR s.sto_isim LIKE @search)
+          -- Kategorisi belirlenmemiş: elle kategori atanmamış ya da 'Genel' kategorisine düşmüş
+          AND (@missing <> 'category'
+               OR (pcm.CategoryID IS NULL
+                   OR LTRIM(RTRIM(COALESCE(cc.Name, ''))) IN ('Genel', N'Genel Oyuncak')))
+          -- Markası belirlenmemiş: manuel marka yok ve otomatik marka 'Diğer Markalar'/boş
+          AND (@missing <> 'brand'
+               OR (pb.ProductCode IS NULL
+                   AND (tx.AutoBrand IS NULL OR LTRIM(RTRIM(tx.AutoBrand)) IN ('', N'Diğer Markalar', N'Diğer'))))
         ORDER BY
           CASE WHEN COALESCE(sb.MikroStock, 0) > 0 THEN 0 ELSE 1 END,
           s.sto_kod ASC
@@ -432,6 +657,138 @@ adminRouter.get('/stock', async (req, res, next) => {
       page,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Stok & Ürün listesini Excel (.xlsx) olarak dışa aktarır.
+// sale=active → satışta olanlar, sale=closed → satışta olmayanlar, sale=all → tümü.
+// Sayfalama yoktur: filtrenin tamamı tek dosyaya yazılır.
+adminRouter.get('/stock/export', async (req, res, next) => {
+  try {
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const saleFilter =
+      req.query.sale === 'closed' || req.query.sale === 'active' ? req.query.sale : 'all';
+    const missing =
+      req.query.missing === 'category' || req.query.missing === 'brand' ? req.query.missing : '';
+
+    const pool = await getPool();
+    const resDb = await pool
+      .request()
+      .input('search', sql.NVarChar(200), search ? `%${search}%` : '')
+      .input('saleFilter', sql.NVarChar(20), saleFilter)
+      .input('missing', sql.NVarChar(20), missing)
+      .query(`
+        WITH StockBalance AS (
+          SELECT sho_StokKodu, SUM(sho_GirisNormal + sho_GirisIade - sho_CikisNormal - sho_CikisIade) AS MikroStock
+          FROM dbo.STOK_HAREKETLERI_OZET
+          GROUP BY sho_StokKodu
+        ),
+        Reserved AS (
+          SELECT oi.ProductCode, SUM(oi.Quantity) AS ReservedQty
+          FROM dbo.B2B_OrderItems oi
+          INNER JOIN dbo.B2B_Orders o ON o.OrderID = oi.OrderID
+          WHERE o.Status IN (N'Sipariş alındı', N'Onay bekliyor', N'Onaylandı', N'Hazırlanıyor')
+          GROUP BY oi.ProductCode
+        )
+        SELECT
+          s.sto_kod AS ProductCode,
+          s.sto_isim AS ProductName,
+          COALESCE(cc.Name, NULLIF(LTRIM(RTRIM(s.sto_kategori_kodu)), ''), N'Genel') AS Category,
+          COALESCE(pb.Brand, tx.AutoBrand, N'Diğer Markalar') AS Brand,
+          COALESCE(NULLIF(LTRIM(RTRIM(s.sto_birim1_ad)), ''), N'Adet') AS Unit,
+          CAST(FLOOR(COALESCE(sb.MikroStock, 0)) AS INT) AS MikroStock,
+          CAST(COALESCE(rv.ReservedQty, 0) AS INT) AS ReservedQty,
+          CAST(COALESCE(ps.StockAdjustment, 0) AS INT) AS StockAdjustment,
+          CASE
+            WHEN (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0) - COALESCE(rv.ReservedQty, 0)) > 0
+              THEN CAST(FLOOR(COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0) - COALESCE(rv.ReservedQty, 0)) AS INT)
+            ELSE 0
+          END AS AvailableStock,
+          CAST(COALESCE(ps.B2BActive, 1) AS BIT) AS B2BActive,
+          ps.InactiveReason,
+          (SELECT TOP 1 b.bar_kodu FROM dbo.BARKOD_TANIMLARI b
+             WHERE b.bar_stokkodu = s.sto_kod AND b.bar_iptal = 0
+             ORDER BY b.bar_birimpntr ASC, b.bar_kodu ASC) AS Barcode
+        FROM dbo.STOKLAR s
+        LEFT JOIN dbo.B2B_ProductCategoryMap pcm ON pcm.ProductCode = s.sto_kod
+        LEFT JOIN dbo.B2B_Categories cc ON cc.CategoryID = pcm.CategoryID
+        LEFT JOIN dbo.B2B_ProductTaxonomy tx ON tx.ProductCode = s.sto_kod
+        LEFT JOIN dbo.B2B_ProductBrand pb ON pb.ProductCode = s.sto_kod
+        LEFT JOIN StockBalance sb ON sb.sho_StokKodu = s.sto_kod
+        LEFT JOIN Reserved rv ON rv.ProductCode = s.sto_kod
+        LEFT JOIN dbo.B2B_ProductSettings ps ON ps.ProductCode = s.sto_kod
+        WHERE s.sto_iptal = 0 AND s.sto_pasif_fl = 0
+          AND (
+            @saleFilter = 'all'
+            OR (@saleFilter = 'closed'
+                AND (COALESCE(ps.B2BActive, 1) = 0
+                     OR (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0)) <= 0))
+            OR (@saleFilter = 'active'
+                AND COALESCE(ps.B2BActive, 1) = 1
+                AND (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0)) > 0)
+          )
+          AND (@search = '' OR s.sto_kod LIKE @search OR s.sto_isim LIKE @search)
+          AND (@missing <> 'category'
+               OR (pcm.CategoryID IS NULL
+                   OR LTRIM(RTRIM(COALESCE(cc.Name, ''))) IN ('Genel', N'Genel Oyuncak')))
+          AND (@missing <> 'brand'
+               OR (pb.ProductCode IS NULL
+                   AND (tx.AutoBrand IS NULL OR LTRIM(RTRIM(tx.AutoBrand)) IN ('', N'Diğer Markalar', N'Diğer'))))
+        ORDER BY
+          CASE WHEN COALESCE(sb.MikroStock, 0) > 0 THEN 0 ELSE 1 END,
+          s.sto_kod ASC
+      `);
+
+    const rows = resDb.recordset as Array<Record<string, unknown>>;
+    const data = rows.map((r) => ({
+      'Ürün Kodu': String(r.ProductCode ?? ''),
+      'Ürün Adı': String(r.ProductName ?? ''),
+      Kategori: String(r.Category ?? ''),
+      Marka: String(r.Brand ?? ''),
+      Barkod: String(r.Barcode ?? ''),
+      Birim: String(r.Unit ?? ''),
+      'Mikro Stok': Number(r.MikroStock ?? 0),
+      Rezerve: Number(r.ReservedQty ?? 0),
+      Düzeltme: Number(r.StockAdjustment ?? 0),
+      'Kullanılabilir Stok': Number(r.AvailableStock ?? 0),
+      'B2B Açık': r.B2BActive ? 'Evet' : 'Hayır',
+      'Stokta Var': Number(r.MikroStock ?? 0) + Number(r.StockAdjustment ?? 0) > 0 ? 'Evet' : 'Hayır',
+      'Satışta mı': r.B2BActive && Number(r.MikroStock ?? 0) + Number(r.StockAdjustment ?? 0) > 0 ? 'Evet' : 'Hayır',
+      'Satış Kapalı Nedeni': String(r.InactiveReason ?? ''),
+    }));
+
+    const sheet = XLSX.utils.json_to_sheet(data);
+    sheet['!cols'] = [
+      { wch: 18 },
+      { wch: 42 },
+      { wch: 22 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 8 },
+      { wch: 12 },
+      { wch: 10 },
+      { wch: 10 },
+      { wch: 18 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 12 },
+      { wch: 28 },
+    ];
+    const wb = XLSX.utils.book_new();
+    const sheetName = saleFilter === 'active' ? 'Satışta Olanlar' : saleFilter === 'closed' ? 'Satışta Olmayanlar' : 'Tüm Ürünler';
+    XLSX.utils.book_append_sheet(wb, sheet, sheetName);
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    const stamp = new Date().toISOString().slice(0, 10);
+    const suffix = saleFilter === 'active' ? 'satista-olanlar' : saleFilter === 'closed' ? 'satista-olmayanlar' : 'tum-urunler';
+    const filename = `stok-urun-${suffix}-${stamp}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', String(buf.length));
+    res.end(buf);
   } catch (err) {
     next(err);
   }
@@ -503,9 +860,18 @@ adminRouter.patch('/stock/:productCode', async (req, res, next) => {
   }
 });
 
+function bitToBool(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') return value === '1' || value.toLowerCase() === 'true';
+  if (Buffer.isBuffer(value)) return value.length > 0 && value[0] !== 0;
+  return false;
+}
+
 // Kullanıcılar
-adminRouter.get('/users', async (_req, res, next) => {
+adminRouter.get('/users', async (req, res, next) => {
   try {
+    const scope = typeof req.query.scope === 'string' ? req.query.scope : 'all';
     const pool = await getPool();
     const usersRes = await pool.request().query(`
       SELECT
@@ -514,9 +880,27 @@ adminRouter.get('/users', async (_req, res, next) => {
         LTRIM(RTRIM(CONCAT(c.cari_unvan1, ' ', c.cari_unvan2))) AS CustomerName
       FROM dbo.B2B_Users u
       LEFT JOIN dbo.CARI_HESAPLAR c ON c.cari_kod = u.CustomerCode
-      ORDER BY u.UserID ASC
+      ORDER BY
+        CASE WHEN u.Role <> N'admin' AND u.IsActive = 0 THEN 0 ELSE 1 END,
+        u.CreatedAt DESC,
+        u.UserID DESC
     `);
-    res.json({ users: usersRes.recordset });
+    const all = (usersRes.recordset as Array<Record<string, unknown>>).map((row) => {
+      const code = typeof row.CustomerCode === 'string' ? row.CustomerCode.trim() : '';
+      return {
+        ...row,
+        CustomerCode: code || null,
+        CustomerName: typeof row.CustomerName === 'string' && row.CustomerName.trim() ? row.CustomerName.trim() : null,
+        IsActive: bitToBool(row.IsActive),
+      };
+    });
+    // Başvuru: müşteri hesabı pasif. Onay, cari bağlanınca aktif eder.
+    const isPending = (u: { Role?: unknown; IsActive?: boolean }) =>
+      u.Role !== 'admin' && !u.IsActive;
+    const pendingCount = all.filter(isPending).length;
+    const users =
+      scope === 'pending' ? all.filter(isPending) : scope === 'active' ? all.filter((u) => !isPending(u)) : all;
+    res.json({ users, pendingCount, totalCount: all.length });
   } catch (err) {
     next(err);
   }
@@ -540,10 +924,8 @@ adminRouter.post('/users', async (req, res, next) => {
   }
 
   const d = parsed.data;
-  if (d.Role === 'customer' && !d.CustomerCode) {
-    res.status(400).json({ error: 'Müşteri kullanıcısı için cari hesap seçimi zorunludur.' });
-    return;
-  }
+  // Müşteri hesabı cari seçilmeden de açılabilir: bu durumda "bekleyen" olarak
+  // kaydedilir, yönetici Bekleyen Kullanıcılar bölümünden cari bağlayıp onaylar.
 
   try {
     const pool = await getPool();
@@ -554,8 +936,9 @@ adminRouter.post('/users', async (req, res, next) => {
       .input('fullName', sql.NVarChar(200), d.FullName)
       .input('hash', sql.NVarChar(300), hashPassword(d.Password))
       .input('role', sql.NVarChar(20), d.Role)
-      .input('customerCode', sql.NVarChar(50), d.Role === 'customer' ? d.CustomerCode! : null)
-      .input('active', sql.Bit, d.IsActive ? 1 : 0)
+      .input('customerCode', sql.NVarChar(50), d.Role === 'customer' ? d.CustomerCode ?? null : null)
+      // Cari bağlı değilse müşteri hesabı "bekleyen" olarak açılır (pasif).
+      .input('active', sql.Bit, d.Role === 'customer' && !d.CustomerCode ? 0 : d.IsActive ? 1 : 0)
       .query(`
         INSERT INTO dbo.B2B_Users (Username, Email, FullName, PasswordHash, Role, CustomerCode, IsActive)
         OUTPUT INSERTED.UserID
@@ -622,6 +1005,11 @@ adminRouter.patch('/users/:id', async (req, res, next) => {
       parsed.data.IsActive !== undefined ? parsed.data.IsActive : Boolean(existing.IsActive);
     const nextFullName = parsed.data.FullName ?? existing.FullName;
 
+    // Müşteri hesabı aktif edilecekse cari hesap bağlı olmak zorundadır.
+    if (nextRole === 'customer' && nextActive && !nextCustomerCode) {
+      res.status(400).json({ error: 'Müşteri hesabını aktif etmek için cari hesap bağlanmalıdır.' });
+      return;
+    }
     // Yönetici hesapları pasife alınamaz (sistem kilidi).
     if (nextRole === 'admin' && !nextActive) {
       res.status(400).json({ error: 'Yönetici hesapları pasif duruma alınamaz.' });
@@ -676,6 +1064,64 @@ adminRouter.patch('/users/:id', async (req, res, next) => {
   }
 });
 
+adminRouter.delete('/users/:id', async (req, res, next) => {
+  const userId = Number(req.params.id);
+  if (!Number.isInteger(userId)) {
+    res.status(400).json({ error: 'Geçersiz kullanıcı kimliği.' });
+    return;
+  }
+  try {
+    const pool = await getPool();
+    const existingRes = await pool
+      .request()
+      .input('id', sql.Int, userId)
+      .query('SELECT * FROM dbo.B2B_Users WHERE UserID = @id');
+    const existing = existingRes.recordset[0];
+    if (!existing) {
+      res.status(404).json({ error: 'Kullanıcı bulunamadı.' });
+      return;
+    }
+    // Kendi hesabını silme
+    if (existing.UserID === req.auth!.UserID) {
+      res.status(400).json({ error: 'Kendi hesabınızı silemezsiniz.' });
+      return;
+    }
+    // Son aktif yönetici silinemez (kilitlenmeyi önler)
+    if (existing.Role === 'admin') {
+      const others = await pool
+        .request()
+        .input('id', sql.Int, userId)
+        .query("SELECT COUNT(*) AS c FROM dbo.B2B_Users WHERE Role = 'admin' AND IsActive = 1 AND UserID <> @id");
+      if (Number(others.recordset[0]?.c ?? 0) === 0) {
+        res.status(400).json({ error: 'Sistemde en az bir aktif yönetici bulunmalıdır.' });
+        return;
+      }
+    }
+
+    // Kullanıcının sepet/sipariş gibi bağlı kayıtları varsa önce onlara bak.
+    const refRes = await pool
+      .request()
+      .input('id', sql.Int, userId)
+      .query('SELECT COUNT(*) AS c FROM dbo.B2B_Orders WHERE UserID = @id');
+    const hasOrders = Number(refRes.recordset[0]?.c ?? 0) > 0;
+
+    await pool.request().input('id', sql.Int, userId).query('DELETE FROM dbo.B2B_Users WHERE UserID = @id');
+
+    await writeAuditLog({
+      userId: req.auth!.UserID,
+      customerCode: existing.CustomerCode ?? null,
+      action: 'USER_DELETED',
+      entityType: 'User',
+      entityId: existing.Username,
+      details: `Rol: ${existing.Role}${hasOrders ? ' (sipariş geçmişi korunuyor)' : ''}`,
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 adminRouter.get('/audit-logs', async (_req, res, next) => {
   try {
     const pool = await getPool();
@@ -699,8 +1145,15 @@ adminRouter.get('/images', async (req, res, next) => {
   try {
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const statusFilter = typeof req.query.status === 'string' ? req.query.status : 'all';
+    // Satış durumu: 'on' (varsayilan) = satışta olanlar, 'off' = satışta olmayanlar, 'all' = tümü
+    const saleFilter =
+      req.query.sale === 'off' || req.query.sale === 'all' ? req.query.sale : 'on';
     const page = Math.max(1, Number(req.query.page || 1));
-    const pageSize = Math.min(48, Math.max(1, Number(req.query.pageSize || 16)));
+    const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize || 16)));
+    // Tarayıcı önbelleğini kırmak için istek başına değişen sürüm damgası:
+    // yönetici görseli yükledikten sonra liste tazelenirken eski (boş/önbellekli)
+    // görsel URL'si gösterilmesin.
+    const cacheBust = Date.now().toString(36);
     const offset = (page - 1) * pageSize;
 
     const pool = await getPool();
@@ -708,9 +1161,16 @@ adminRouter.get('/images', async (req, res, next) => {
       .request()
       .input('search', sql.NVarChar(200), search ? `%${search}%` : '')
       .input('statusFilter', sql.NVarChar(20), statusFilter)
+      .input('saleFilter', sql.NVarChar(20), saleFilter)
+      .input('cacheBust', sql.NVarChar(20), cacheBust)
       .input('offset', sql.Int, offset)
       .input('pageSize', sql.Int, pageSize)
       .query(`
+        WITH StockBalance AS (
+          SELECT sho_StokKodu, SUM(sho_GirisNormal + sho_GirisIade - sho_CikisNormal - sho_CikisIade) AS MikroStock
+          FROM dbo.STOK_HAREKETLERI_OZET
+          GROUP BY sho_StokKodu
+        )
         SELECT
           s.sto_kod AS ProductCode,
           s.sto_isim AS ProductName,
@@ -723,17 +1183,33 @@ adminRouter.get('/images', async (req, res, next) => {
           ) AS Barcode,
           CASE
             WHEN pi.Status = 'found' AND pi.LocalFilename IS NOT NULL
-              THEN CONCAT('/api/catalog/images/', s.sto_kod, '?t=', DATEDIFF(SECOND, '2020-01-01', pi.UpdatedAt))
+              THEN CONCAT('/api/catalog/images/', s.sto_kod, '?t=', DATEDIFF(SECOND, '2020-01-01', pi.UpdatedAt), '&b=', @cacheBust)
             ELSE '/products/mikro-default.svg'
           END AS ProductImage,
           COALESCE(pi.Status, 'pending') AS ImageStatus,
           CAST(COALESCE(pi.IsManual, 0) AS BIT) AS IsManual,
           pi.SourceUrl,
+          CAST(FLOOR(COALESCE(sb.MikroStock, 0)) AS INT) AS StockQuantity,
+          CAST(COALESCE(ps.B2BActive, 1) AS BIT) AS B2BActive,
+          ps.InactiveReason,
           COUNT(*) OVER() AS TotalCount
         FROM dbo.STOKLAR s
+        LEFT JOIN StockBalance sb ON sb.sho_StokKodu = s.sto_kod
         LEFT JOIN dbo.B2B_ProductTaxonomy tx ON tx.ProductCode = s.sto_kod
         LEFT JOIN dbo.B2B_ProductImages pi ON pi.ProductCode = s.sto_kod
+        LEFT JOIN dbo.B2B_ProductSettings ps ON ps.ProductCode = s.sto_kod
         WHERE s.sto_iptal = 0 AND s.sto_pasif_fl = 0
+          AND (
+            @saleFilter = 'all'
+            -- satışta: B2B'de açık VE stok 0'dan büyük
+            OR (@saleFilter = 'on'
+                AND COALESCE(ps.B2BActive, 1) = 1
+                AND (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0)) > 0)
+            -- satışta değil: kapatılmış YA DA stok 0/eksi
+            OR (@saleFilter = 'off'
+                AND (COALESCE(ps.B2BActive, 1) = 0
+                     OR (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0)) <= 0))
+          )
           AND (@search = '' OR s.sto_kod LIKE @search OR s.sto_isim LIKE @search)
           AND (
             @statusFilter = 'all'
@@ -1079,6 +1555,215 @@ adminRouter.get('/brands', async (_req, res, next) => {
       ORDER BY COUNT(*) DESC
     `);
     res.json({ brands: resDb.recordset, allBrands: autoRes.recordset });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Yeni marka oluştur: marka adı + ürün kodu listesi. Marka, seçilen ürünlere elle
+// atanarak oluşturulur (elle atama olmadan marka listesinde kalıcı bir kaydı yoktur).
+const brandCreateSchema = z.object({
+  Name: z.string().trim().min(2).max(100),
+  ProductCodes: z.array(z.string().trim().min(1).max(50)).min(1).max(5000),
+});
+
+// Excel/CSV ile toplu marka atama: iki kolon (Ürün Kodu | Marka)
+adminRouter.post('/brands/import', async (req, res, next) => {
+  const parsed = z
+    .object({ fileBase64: z.string().min(10) })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Excel dosyası gönderilmedi.' });
+    return;
+  }
+  try {
+    const b64 = parsed.data.fileBase64.replace(/^data:[^;]+;base64,/, '');
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length === 0) {
+      res.status(400).json({ error: 'Excel dosyası boş.' });
+      return;
+    }
+    const wb = XLSX.read(buf, { type: 'buffer' });
+    const sheetName = wb.SheetNames[0];
+    if (!sheetName) {
+      res.status(400).json({ error: 'Excel içinde sayfa bulunamadı.' });
+      return;
+    }
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[sheetName], {
+      defval: '',
+      raw: false,
+    });
+    if (rows.length === 0) {
+      res.status(400).json({ error: 'Excel içinde veri satırı bulunamadı.' });
+      return;
+    }
+
+    // Kolon adlarını esnek eşle: "Ürün Kodu"/"Stok Kodu"/"Kod"/"ProductCode", "Marka"/"Brand"
+    const norm = (v: string) =>
+      v
+        .toLocaleLowerCase('tr')
+        .replace(/[ıİ]/g, 'i')
+        .replace(/[şŞ]/g, 's')
+        .replace(/[ğĞ]/g, 'g')
+        .replace(/[üÜ]/g, 'u')
+        .replace(/[öÖ]/g, 'o')
+        .replace(/[çÇ]/g, 'c')
+        .replace(/[^a-z0-9]/g, '');
+    const headers = Object.keys(rows[0]);
+    const codeKey = headers.find((h) => {
+      const n = norm(h);
+      return n === 'kod' || n === 'urunkodu' || n === 'stokkodu' || n === 'productcode' || n === 'stokkod';
+    });
+    const brandKey = headers.find((h) => {
+      const n = norm(h);
+      return n === 'marka' || n === 'brand' || n === 'markaadi' || n === 'markaismi';
+    });
+    if (!codeKey || !brandKey) {
+      res.status(400).json({
+        error: 'Kolon başlıkları bulunamadı. İlk satırda "Ürün Kodu" ve "Marka" olmalı.',
+      });
+      return;
+    }
+
+    // Satırları topla: kod -> marka (son kayıt geçerli)
+    const pairs: Array<{ code: string; brand: string }> = [];
+    for (const r of rows) {
+      const code = String(r[codeKey] ?? '').trim();
+      const brand = String(r[brandKey] ?? '').trim();
+      if (!code || !brand) continue;
+      pairs.push({ code, brand });
+    }
+    if (pairs.length === 0) {
+      res.status(400).json({ error: 'Doldurulmuş satır yok (kod ve marka birlikte olmalı).' });
+      return;
+    }
+
+    const pool = await getPool();
+    const uniqueCodes = Array.from(new Set(pairs.map((p) => p.code)));
+    const validReq = pool.request();
+    uniqueCodes.forEach((c, i) => validReq.input(`c${i}`, sql.NVarChar(50), c));
+    const validRes = await validReq.query(`
+      SELECT sto_kod FROM dbo.STOKLAR
+      WHERE sto_iptal = 0 AND sto_pasif_fl = 0
+        AND sto_kod IN (${uniqueCodes.map((_, i) => `@c${i}`).join(', ')})
+    `);
+    const valid = new Set((validRes.recordset as Array<{ sto_kod: string }>).map((r) => r.sto_kod));
+
+    const notFound: string[] = [];
+    const seen = new Set<string>();
+    const applied: Array<{ code: string; brand: string }> = [];
+    for (const p of pairs) {
+      if (!valid.has(p.code)) {
+        if (!notFound.includes(p.code)) notFound.push(p.code);
+        continue;
+      }
+      // aynı kod birden çok kez geçtiyse son değeri uygula
+      seen.add(p.code);
+      const idx = applied.findIndex((a) => a.code === p.code);
+      if (idx >= 0) applied[idx].brand = p.brand;
+      else applied.push({ ...p });
+    }
+    if (applied.length === 0) {
+      res.status(400).json({
+        error: 'Hiçbir ürün kodu eşleşmedi.',
+        notFound: notFound.slice(0, 50),
+      });
+      return;
+    }
+
+    for (const p of applied) {
+      await pool
+        .request()
+        .input('code', sql.NVarChar(50), p.code)
+        .input('brand', sql.NVarChar(100), p.brand)
+        .query(`
+          IF EXISTS (SELECT 1 FROM dbo.B2B_ProductBrand WHERE ProductCode = @code)
+            UPDATE dbo.B2B_ProductBrand SET Brand = @brand, IsManual = 1, UpdatedAt = SYSUTCDATETIME() WHERE ProductCode = @code
+          ELSE
+            INSERT INTO dbo.B2B_ProductBrand (ProductCode, Brand, IsManual) VALUES (@code, @brand, 1)
+        `);
+    }
+
+    await writeAuditLog({
+      userId: req.auth!.UserID,
+      action: 'BRAND_IMPORTED',
+      entityType: 'Brand',
+      details: `${applied.length} ürün, ${notFound.length} kod bulunamadı`,
+    });
+    invalidateCatalogCaches();
+    res.json({
+      ok: true,
+      applied: applied.length,
+      brands: Array.from(new Set(applied.map((a) => a.brand))).length,
+      notFoundCount: notFound.length,
+      notFound: notFound.slice(0, 100),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+adminRouter.post('/brands', async (req, res, next) => {
+  const parsed = brandCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Marka adı ve en az bir ürün kodu gerekli.' });
+    return;
+  }
+  const name = parsed.data.Name;
+  const codes = Array.from(new Set(parsed.data.ProductCodes));
+  try {
+    const pool = await getPool();
+    const existsRes = await pool
+      .request()
+      .input('name', sql.NVarChar(100), name)
+      .query(`
+        SELECT TOP 1 1 AS x FROM dbo.B2B_ProductBrand WHERE Brand = @name
+        UNION ALL
+        SELECT TOP 1 1 AS x FROM dbo.B2B_ProductTaxonomy WHERE AutoBrand = @name
+      `);
+    if (existsRes.recordset.length > 0) {
+      res.status(409).json({ error: 'Bu isimde bir marka zaten var.' });
+      return;
+    }
+
+    // Yalnızca gerçekten var olan (aktif) ürün kodları atanır.
+    const validReq = pool.request();
+    codes.forEach((code, i) => validReq.input(`c${i}`, sql.NVarChar(50), code));
+    const validRes = await validReq.query(`
+      SELECT sto_kod FROM dbo.STOKLAR
+      WHERE sto_iptal = 0 AND sto_pasif_fl = 0
+        AND sto_kod IN (${codes.map((_, i) => `@c${i}`).join(', ')})
+    `);
+    const valid = new Set(
+      (validRes.recordset as Array<{ sto_kod: string }>).map((r) => r.sto_kod),
+    );
+    const use = codes.filter((c) => valid.has(c));
+    if (use.length === 0) {
+      res.status(400).json({ error: 'Seçilen ürünlerin hiçbiri bulunamadı.' });
+      return;
+    }
+
+    for (const code of use) {
+      await pool
+        .request()
+        .input('code', sql.NVarChar(50), code)
+        .input('brand', sql.NVarChar(100), name)
+        .query(`
+          IF EXISTS (SELECT 1 FROM dbo.B2B_ProductBrand WHERE ProductCode = @code)
+            UPDATE dbo.B2B_ProductBrand SET Brand = @brand, IsManual = 1, UpdatedAt = SYSUTCDATETIME() WHERE ProductCode = @code
+          ELSE
+            INSERT INTO dbo.B2B_ProductBrand (ProductCode, Brand, IsManual) VALUES (@code, @brand, 1)
+        `);
+    }
+
+    await writeAuditLog({
+      userId: req.auth!.UserID,
+      action: 'BRAND_CREATED',
+      entityType: 'Brand',
+      details: `${name} (${use.length} ürün)`,
+    });
+    invalidateCatalogCaches();
+    res.status(201).json({ ok: true, name, assigned: use.length });
   } catch (err) {
     next(err);
   }

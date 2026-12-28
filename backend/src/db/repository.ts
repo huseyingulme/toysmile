@@ -198,6 +198,34 @@ function getOrderBySql(sort: CatalogSort | undefined, alias = ''): string {
   }
 }
 
+export async function getBrandsForCategory(category: string): Promise<string[]> {
+  const name = (category || '').trim();
+  if (!name || name === 'Tümü') return [];
+  try {
+    const pool = await getPool();
+    const res = await pool
+      .request()
+      .input('category', sql.NVarChar(200), name)
+      .query(`
+        SELECT DISTINCT COALESCE(pb.Brand, tx.AutoBrand, N'Diğer Markalar') AS Brand
+        FROM dbo.STOKLAR s
+        LEFT JOIN dbo.B2B_ProductCategoryMap pcm ON pcm.ProductCode = s.sto_kod
+        LEFT JOIN dbo.B2B_Categories cc ON cc.CategoryID = pcm.CategoryID AND cc.IsActive = 1
+        LEFT JOIN dbo.B2B_ProductTaxonomy tx ON tx.ProductCode = s.sto_kod
+        LEFT JOIN dbo.B2B_ProductBrand pb ON pb.ProductCode = s.sto_kod
+        WHERE s.sto_iptal = 0
+          AND s.sto_pasif_fl = 0
+          AND COALESCE(cc.Name, tx.AutoCategory, ${CATEGORY_SQL}) = @category
+        ORDER BY Brand ASC
+      `);
+    return (res.recordset as Array<{ Brand: string }>)
+      .map((r) => (r.Brand || '').trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 export async function getCatalogForCustomer(query: CatalogQuery): Promise<CatalogResult> {
   const page = Math.max(1, Number(query.page || 1));
   const pageSize = Math.min(100, Math.max(1, Number(query.pageSize || 12)));
@@ -306,6 +334,7 @@ export async function getCatalogForCustomer(query: CatalogQuery): Promise<Catalo
       WHERE (@category = '' OR Category = @category)
         AND (@brand = '' OR Brand = @brand)
         AND StockQuantity > 0
+        AND IsSaleOpen = 1
     ),
     Paged AS (
       SELECT
