@@ -2142,7 +2142,7 @@ export function AdminPage() {
               </datalist>
 
               <div className="overflow-x-auto rounded-2xl border border-ink-100">
-                <table className="w-full min-w-[820px] text-[12.5px]">
+                <table className="w-full min-w-[860px] text-[12.5px]">
                   <thead>
                     <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase tracking-wide text-ink-400">
                       <th className="px-3 py-2.5 font-semibold">Ürün</th>
@@ -3349,7 +3349,7 @@ export function AdminPage() {
           {tab === 'users' && (
             <div className="space-y-5">
 
-              <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_340px]">
+              <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_400px]">
               <div className="overflow-x-auto rounded-2xl border border-ink-100">
                 <table className="w-full min-w-[820px] text-[12.5px]">
                   <thead>
@@ -3377,7 +3377,7 @@ export function AdminPage() {
                           {u.Role === 'admin' ? (
                             <span className="text-ink-400">—</span>
                           ) : (
-                            <div className="min-w-[220px] space-y-1.5">
+                            <div className="min-w-[190px] space-y-1.5">
                               <div className="text-[11px] font-semibold text-ink-500">
                                 {u.CustomerName || 'Cari bağlı değil'}
                               </div>
