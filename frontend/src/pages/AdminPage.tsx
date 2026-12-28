@@ -25,6 +25,7 @@ import {
   Users,
   UserCheck,
   Wallet,
+  X,
 } from 'lucide-react';
 import { ApiError, apiRequest, formatDateTR, formatNumberTR, formatTRY } from '../api/client';
 import { PageHeader } from '../components/Layout';
@@ -285,6 +286,16 @@ export function AdminPage() {
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
   const [pendingPanelOpen, setPendingPanelOpen] = useState(false);
+  const [editUser, setEditUser] = useState<AdminUserRecord | null>(null);
+  const [editForm, setEditForm] = useState({
+    FullName: '',
+    Username: '',
+    Email: '',
+    Role: 'customer' as 'customer' | 'admin',
+    CustomerCode: '',
+    NewPassword: '',
+  });
+  const [editSaving, setEditSaving] = useState(false);
   const [approveCari, setApproveCari] = useState<Record<number, string>>({});
   const [cariQuery, setCariQuery] = useState<Record<string, string>>({});
   const [linkDraft, setLinkDraft] = useState<Record<number, string>>({});
@@ -648,6 +659,53 @@ export function AdminPage() {
       loadTabData('users');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Başvuru silinemedi.');
+    }
+  };
+
+  const handleOpenEditUser = (u: AdminUserRecord) => {
+    setEditUser(u);
+    setEditForm({
+      FullName: u.FullName || '',
+      Username: u.Username || '',
+      Email: u.Email || '',
+      Role: u.Role === 'admin' ? 'admin' : 'customer',
+      CustomerCode: u.CustomerCode || '',
+      NewPassword: '',
+    });
+  };
+
+  const handleSaveEditUser = async () => {
+    if (!editUser) return;
+    if (!editForm.FullName.trim() || !editForm.Username.trim() || !editForm.Email.trim()) {
+      setError('Ad soyad, kullanıcı adı ve e-posta zorunludur.');
+      return;
+    }
+    if (editForm.NewPassword && editForm.NewPassword.length < 6) {
+      setError('Yeni şifre en az 6 karakter olmalıdır.');
+      return;
+    }
+    setEditSaving(true);
+    setError(null);
+    try {
+      const payload: Record<string, unknown> = {
+        FullName: editForm.FullName.trim(),
+        Username: editForm.Username.trim(),
+        Email: editForm.Email.trim(),
+        Role: editForm.Role,
+        CustomerCode: editForm.Role === 'admin' ? null : editForm.CustomerCode.trim() || null,
+      };
+      if (editForm.NewPassword) payload.NewPassword = editForm.NewPassword;
+      await apiRequest(`/api/admin/users/${editUser.UserID}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      notify(`${editForm.Username} kullanıcısı güncellendi.`);
+      setEditUser(null);
+      loadTabData(tab);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Kullanıcı güncellenemedi.');
+    } finally {
+      setEditSaving(false);
     }
   };
 
@@ -3441,6 +3499,13 @@ export function AdminPage() {
                             </button>
                             <button
                               type="button"
+                              onClick={() => handleOpenEditUser(u)}
+                              className="rounded-lg border border-ink-200 px-2.5 py-1 text-[11.5px] font-bold text-ink-700 hover:bg-ink-50"
+                            >
+                              Düzenle
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleChangeUserPassword(u)}
                               className="rounded-lg border border-ink-200 px-2.5 py-1 text-[11.5px] font-bold text-ink-700 hover:bg-ink-50"
                             >
@@ -3463,6 +3528,94 @@ export function AdminPage() {
                   </tbody>
                 </table>
               </div>
+
+              {editUser && (
+                <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink-950/40 p-4 sm:items-center">
+                  <div className="w-full max-w-lg rounded-2xl border border-ink-100 bg-white p-4 shadow-xl">
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="text-[14px] font-extrabold text-ink-950">
+                        Kullanıcıyı düzenle
+                        <span className="ml-2 font-mono text-[11px] font-normal text-ink-400">
+                          #{editUser.UserID}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditUser(null)}
+                        className="rounded-lg border border-ink-200 p-1.5 text-ink-500 hover:bg-ink-50"
+                        aria-label="Kapat"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {(
+                        [
+                          ['FullName', 'Ad soyad', 'text'],
+                          ['Username', 'Kullanıcı adı', 'text'],
+                          ['Email', 'E-posta', 'email'],
+                          ['NewPassword', 'Yeni şifre (boş = değişmez)', 'password'],
+                        ] as const
+                      ).map(([key, label, type]) => (
+                        <input
+                          key={key}
+                          value={editForm[key]}
+                          onChange={(e) => setEditForm((prev) => ({ ...prev, [key]: e.target.value }))}
+                          placeholder={label}
+                          type={type}
+                          className="h-9 w-full rounded-lg border border-ink-200 px-2.5 text-[12.5px] outline-none focus:border-ink-900"
+                        />
+                      ))}
+                    </div>
+
+                    <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <select
+                        value={editForm.Role}
+                        onChange={(e) =>
+                          setEditForm((prev) => ({
+                            ...prev,
+                            Role: e.target.value as 'customer' | 'admin',
+                          }))
+                        }
+                        className="h-9 w-full rounded-lg border border-ink-200 px-2 text-[12.5px] font-semibold outline-none focus:border-ink-900"
+                      >
+                        <option value="customer">Müşteri</option>
+                        <option value="admin">Yönetici</option>
+                      </select>
+                      {editForm.Role === 'customer' && (
+                        <select
+                          value={editForm.CustomerCode}
+                          onChange={(e) =>
+                            setEditForm((prev) => ({ ...prev, CustomerCode: e.target.value }))
+                          }
+                          className="h-9 w-full rounded-lg border border-ink-200 px-2 text-[12.5px] outline-none focus:border-ink-900"
+                        >
+                          <option value="">Cari seçin</option>
+                          {customers.map((c) => (
+                            <option key={c.CustomerCode} value={c.CustomerCode}>
+                              {c.CustomerCode} · {c.CustomerName}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditUser(null)}
+                        className="h-9 rounded-xl border border-ink-200 px-3 text-[12.5px] font-bold text-ink-700 hover:bg-ink-50"
+                      >
+                        Vazgeç
+                      </button>
+                      <Button type="button" size="sm" onClick={handleSaveEditUser} disabled={editSaving}>
+                        {editSaving ? 'Kaydediliyor...' : 'Kaydet'}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <form onSubmit={handleCreateUser} className="space-y-2.5 rounded-2xl border border-ink-100 p-4">
                 <div className="mb-1 flex items-center gap-1.5 text-[13px] font-extrabold text-ink-950">

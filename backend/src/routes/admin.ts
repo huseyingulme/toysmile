@@ -965,6 +965,8 @@ adminRouter.post('/users', async (req, res, next) => {
 });
 
 const updateUserSchema = z.object({
+  Username: z.string().trim().min(3).max(50).optional(),
+  Email: z.string().trim().email().optional(),
   FullName: z.string().trim().min(2).max(120).optional(),
   Role: z.enum(['customer', 'admin']).optional(),
   CustomerCode: z.string().trim().nullable().optional(),
@@ -1004,6 +1006,23 @@ adminRouter.patch('/users/:id', async (req, res, next) => {
     const nextActive =
       parsed.data.IsActive !== undefined ? parsed.data.IsActive : Boolean(existing.IsActive);
     const nextFullName = parsed.data.FullName ?? existing.FullName;
+    const nextUsername = parsed.data.Username ?? existing.Username;
+    const nextEmail = parsed.data.Email ?? existing.Email;
+
+    // Kullanıcı adı / e-posta başka bir hesapta kullanılıyor mu?
+    const dupeRes = await pool
+      .request()
+      .input('id', sql.Int, userId)
+      .input('username', sql.NVarChar(100), nextUsername)
+      .input('email', sql.NVarChar(150), nextEmail)
+      .query(`
+        SELECT TOP 1 Username, Email FROM dbo.B2B_Users
+        WHERE UserID <> @id AND (LOWER(Username) = LOWER(@username) OR LOWER(Email) = LOWER(@email))
+      `);
+    if (dupeRes.recordset.length > 0) {
+      res.status(409).json({ error: 'Bu kullanıcı adı veya e-posta başka bir hesapta kayıtlı.' });
+      return;
+    }
 
     // Müşteri hesabı aktif edilecekse cari hesap bağlı olmak zorundadır.
     if (nextRole === 'customer' && nextActive && !nextCustomerCode) {
@@ -1029,6 +1048,8 @@ adminRouter.patch('/users/:id', async (req, res, next) => {
     const reqDb = pool
       .request()
       .input('id', sql.Int, userId)
+      .input('username', sql.NVarChar(100), nextUsername)
+      .input('email', sql.NVarChar(150), nextEmail)
       .input('fullName', sql.NVarChar(200), nextFullName)
       .input('role', sql.NVarChar(20), nextRole)
       .input('customerCode', sql.NVarChar(50), nextCustomerCode)
@@ -1038,13 +1059,15 @@ adminRouter.patch('/users/:id', async (req, res, next) => {
       reqDb.input('hash', sql.NVarChar(300), hashPassword(parsed.data.NewPassword));
       await reqDb.query(`
         UPDATE dbo.B2B_Users
-        SET FullName = @fullName, Role = @role, CustomerCode = @customerCode, IsActive = @active, PasswordHash = @hash
+        SET Username = @username, Email = @email, FullName = @fullName, Role = @role,
+            CustomerCode = @customerCode, IsActive = @active, PasswordHash = @hash
         WHERE UserID = @id
       `);
     } else {
       await reqDb.query(`
         UPDATE dbo.B2B_Users
-        SET FullName = @fullName, Role = @role, CustomerCode = @customerCode, IsActive = @active
+        SET Username = @username, Email = @email, FullName = @fullName, Role = @role,
+            CustomerCode = @customerCode, IsActive = @active
         WHERE UserID = @id
       `);
     }
@@ -1054,12 +1077,16 @@ adminRouter.patch('/users/:id', async (req, res, next) => {
       customerCode: nextCustomerCode,
       action: 'USER_UPDATED',
       entityType: 'User',
-      entityId: existing.Username,
-      details: `Aktif: ${nextActive}, Rol: ${nextRole}`,
+      entityId: nextUsername,
+      details: `Aktif: ${nextActive}, Rol: ${nextRole}${nextUsername !== existing.Username ? `, Kullanıcı adı: ${existing.Username} → ${nextUsername}` : ''}`,
     });
 
     res.json({ ok: true });
-  } catch (err) {
+  } catch (err: unknown) {
+    if (err instanceof Error && err.message.includes('UNIQUE')) {
+      res.status(409).json({ error: 'Bu kullanıcı adı veya e-posta başka bir hesapta kayıtlı.' });
+      return;
+    }
     next(err);
   }
 });
