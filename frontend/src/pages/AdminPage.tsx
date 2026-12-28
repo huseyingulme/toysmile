@@ -651,6 +651,23 @@ export function AdminPage() {
     }
   };
 
+  const handleDeleteUser = async (u: AdminUserRecord) => {
+    if (
+      !window.confirm(
+        `${u.FullName} (${u.Username}) kullanıcısı kalıcı olarak silinsin mi? Bu işlem geri alınamaz.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await apiRequest(`/api/admin/users/${u.UserID}`, { method: 'DELETE' });
+      notify(`${u.Username} kullanıcısı silindi.`);
+      loadTabData(tab);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Kullanıcı silinemedi.');
+    }
+  };
+
   const handleLinkUserCari = async (u: AdminUserRecord) => {
     const customerCode = (linkDraft[u.UserID] || '').trim();
     if (u.Role === 'customer' && isAccountActive(u.IsActive) && !customerCode) {
@@ -3429,6 +3446,16 @@ export function AdminPage() {
                             >
                               Şifre
                             </button>
+                            {!(u.Role === 'admin' && isAccountActive(u.IsActive)) && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteUser(u)}
+                                title="Kullanıcıyı sil"
+                                className="rounded-lg border border-red-200 px-2.5 py-1 text-[11.5px] font-bold text-red-700 hover:bg-red-50"
+                              >
+                                Sil
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
