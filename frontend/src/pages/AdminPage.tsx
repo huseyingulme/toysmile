@@ -3351,7 +3351,7 @@ export function AdminPage() {
 
               <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_340px]">
               <div className="overflow-x-auto rounded-2xl border border-ink-100">
-                <table className="w-full min-w-[980px] text-[12.5px]">
+                <table className="w-full min-w-[820px] text-[12.5px]">
                   <thead>
                     <tr className="border-b border-ink-100 bg-ink-50/60 text-left text-[11px] uppercase tracking-wide text-ink-400">
                       <th className="px-3 py-2.5 font-semibold">Kullanıcı</th>
@@ -3405,7 +3405,7 @@ export function AdminPage() {
                           {u.LastLoginAt ? formatDateTR(u.LastLoginAt) : '—'}
                         </td>
                         <td className="px-3 py-2.5">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleToggleUser(u)}
