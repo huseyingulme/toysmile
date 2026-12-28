@@ -3437,16 +3437,14 @@ export function AdminPage() {
                             >
                               Şifre
                             </button>
-                            {!(u.Role === 'admin' && isAccountActive(u.IsActive)) && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteUser(u)}
-                                title="Kullanıcıyı sil"
-                                className="rounded-lg border border-red-200 px-2.5 py-1 text-[11.5px] font-bold text-red-700 hover:bg-red-50"
-                              >
-                                Sil
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteUser(u)}
+                              title="Kullanıcıyı sil"
+                              className="rounded-lg border border-red-200 px-2.5 py-1 text-[11.5px] font-bold text-red-700 hover:bg-red-50"
+                            >
+                              Sil
+                            </button>
                           </div>
                         </td>
                       </tr>
