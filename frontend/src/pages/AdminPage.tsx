@@ -284,6 +284,7 @@ export function AdminPage() {
 
   const [users, setUsers] = useState<AdminUserRecord[]>([]);
   const [pendingCount, setPendingCount] = useState(0);
+  const [pendingPanelOpen, setPendingPanelOpen] = useState(false);
   const [approveCari, setApproveCari] = useState<Record<number, string>>({});
   const [cariQuery, setCariQuery] = useState<Record<string, string>>({});
   const [linkDraft, setLinkDraft] = useState<Record<number, string>>({});
@@ -3274,21 +3275,32 @@ export function AdminPage() {
           {tab === 'users' && (
             <div className="space-y-5">
               <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-4">
-                <div className="mb-3 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setPendingPanelOpen((v) => !v)}
+                  aria-expanded={pendingPanelOpen}
+                  className="mb-3 flex w-full items-center justify-between gap-3 text-left"
+                >
                   <div>
                     <div className="flex items-center gap-2 text-[14px] font-extrabold text-ink-950">
                       <CheckCircle2 className="h-4 w-4 text-amber-700" />
-                      Başvurular
+                      Bekleyen Kullanıcılar
                       <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[11px] text-white">
                         {applications.length}
                       </span>
                     </div>
                     <p className="mt-1 text-[12px] text-ink-500">
-                      Pasif kayıtlar cari hesap bağlandıktan sonra aktif olur ve giriş yapabilir.
+                      Cari hesap bağlanmamış kayıtlar. Paneli açmak için tıklayın; cari bağlayıp
+                      onaylayabilir veya silebilirsiniz.
                     </p>
                   </div>
-                </div>
-                {applications.length === 0 ? (
+                  <ChevronRight
+                    className={`h-5 w-5 shrink-0 text-amber-700 transition-transform ${
+                      pendingPanelOpen ? 'rotate-90' : ''
+                    }`}
+                  />
+                </button>
+                {!pendingPanelOpen ? null : applications.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-amber-200 bg-white px-3 py-6 text-center text-[12.5px] text-ink-400">
                     Onay bekleyen başvuru yok.
                   </div>
