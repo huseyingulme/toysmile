@@ -99,10 +99,16 @@ export async function getCariHareketler(args: {
   const rowsRes = await req.query(`
     SELECT
       h.cha_evrak_tip AS EvrakTip,
-      h.cha_belge_no AS EvrakNo,
+      COALESCE(
+        NULLIF(LTRIM(RTRIM(h.cha_belge_no)), ''),
+        LTRIM(RTRIM(CONCAT(ISNULL(h.cha_evrakno_seri, ''), CAST(h.cha_evrakno_sira AS VARCHAR(20)))))
+      ) AS EvrakNo,
       h.cha_tarihi AS Date,
       h.cha_kod AS CustomerCode,
-      LTRIM(RTRIM(CONCAT(ISNULL(c.cari_unvan1, ''), ' ', ISNULL(c.cari_unvan2, '')))) AS CustomerName,
+      COALESCE(
+        NULLIF(LTRIM(RTRIM(CONCAT(ISNULL(c.cari_unvan1, ''), ' ', ISNULL(c.cari_unvan2, '')))), ''),
+        h.cha_kod
+      ) AS CustomerName,
       h.cha_aciklama AS Description,
       CAST(ISNULL(h.cha_meblag, 0) AS FLOAT) AS Amount,
       h.cha_tip AS Tip,
