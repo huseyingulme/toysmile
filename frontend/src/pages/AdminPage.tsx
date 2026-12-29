@@ -223,6 +223,11 @@ export function AdminPage() {
   const [finPage, setFinPage] = useState(1);
   const [finItems, setFinItems] = useState<Array<Record<string, unknown>>>([]);
   const [finTotal, setFinTotal] = useState(0);
+  const [finTotals, setFinTotals] = useState<{ debit: number; credit: number; net: number }>({
+    debit: 0,
+    credit: 0,
+    net: 0,
+  });
   const [finLoading, setFinLoading] = useState(false);
   const [finDetail, setFinDetail] = useState<{
     header: Record<string, unknown>;
@@ -268,13 +273,25 @@ export function AdminPage() {
     if (finSearch.trim()) params.set('search', finSearch.trim());
     fetch(`/api/admin/finance/cari-hareketler?${params.toString()}`, { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : { items: [], total: 0 }))
-      .then((res: { items?: Array<Record<string, unknown>>; total?: number }) => {
-        setFinItems(res?.items || []);
-        setFinTotal(res?.total || 0);
-      })
+      .then(
+        (res: {
+          items?: Array<Record<string, unknown>>;
+          total?: number;
+          totals?: { debit?: number; credit?: number; net?: number };
+        }) => {
+          setFinItems(res?.items || []);
+          setFinTotal(res?.total || 0);
+          setFinTotals({
+            debit: Number(res?.totals?.debit ?? 0),
+            credit: Number(res?.totals?.credit ?? 0),
+            net: Number(res?.totals?.net ?? 0),
+          });
+        },
+      )
       .catch(() => {
         setFinItems([]);
         setFinTotal(0);
+        setFinTotals({ debit: 0, credit: 0, net: 0 });
       })
       .finally(() => setFinLoading(false));
   }, [tab, financeAllowed, finKind, finPage, finSearch]);
@@ -3972,7 +3989,7 @@ export function AdminPage() {
                             {String(row.EvrakTypeName || '—')}
                           </td>
                           <td className="px-3 py-2 font-mono text-[11.5px] text-ink-600">
-                            {String(row.DocNo || row.DocumentNo || row.BelgeNo || '—')}
+                            {String(row.EvrakNo || row.DocNo || row.DocumentNo || row.BelgeNo || '—')}
                           </td>
                           <td className="max-w-[260px] truncate px-3 py-2 text-ink-700">
                             {String(row.CustomerName || row.CustomerCode || '—')}
@@ -4000,6 +4017,27 @@ export function AdminPage() {
                     )}
                   </tbody>
                 </table>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="rounded-xl border border-ink-100 bg-ink-50/60 px-3 py-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">Borç</div>
+                  <div className="text-[15px] font-extrabold tabular text-ink-950">
+                    {formatTRY(finTotals.debit)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-ink-100 bg-ink-50/60 px-3 py-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">Alacak</div>
+                  <div className="text-[15px] font-extrabold tabular text-emerald-700">
+                    {formatTRY(finTotals.credit)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-ink-100 bg-ink-50/60 px-3 py-2">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-ink-400">Net</div>
+                  <div className="text-[15px] font-extrabold tabular text-ink-950">
+                    {formatTRY(finTotals.net)}
+                  </div>
+                </div>
               </div>
 
               <div className="flex items-center justify-between text-[12px] text-ink-500">
