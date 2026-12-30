@@ -4,40 +4,30 @@ import { Link } from 'react-router-dom';
 export function Logo({ compact = false, invert = false }: { compact?: boolean; invert?: boolean }) {
   return (
     <Link to="/catalog" className="group inline-flex items-center gap-2.5" aria-label="TOYSMILE">
-      <span
-        className={`grid h-8 w-8 place-items-center rounded-[10px] text-[13px] font-extrabold tracking-tight ${
-          invert ? 'bg-white text-ink-950' : 'bg-ink-950 text-white'
+      <img
+        src="/toysmile-logo.png"
+        alt="TOYSMILE"
+        className={`h-10 w-auto shrink-0 object-contain transition-transform duration-200 group-hover:scale-105 sm:h-11 ${
+          compact ? 'sm:h-11' : ''
         }`}
-      >
-        T
-      </span>
-      <span className={`flex-col leading-none ${compact ? 'flex sm:hidden' : 'flex'}`}>
+        loading="eager"
+      />
+      <span className="hidden flex-col leading-none lg:flex">
         <span
-          className={`text-[14px] font-extrabold tracking-[0.14em] sm:text-[15px] ${
+          className={`text-[15px] font-extrabold tracking-[0.12em] ${
             invert ? 'text-white' : 'text-ink-950'
           }`}
         >
           TOYSMILE
         </span>
-      </span>
-      {!compact && (
-        <span className="hidden flex-col leading-none sm:flex">
-          <span
-            className={`text-[15px] font-extrabold tracking-[0.14em] ${
-              invert ? 'text-white' : 'text-ink-950'
-            }`}
-          >
-            TOYSMILE
-          </span>
-          <span
-            className={`mt-1 text-[10px] font-medium tracking-[0.18em] ${
-              invert ? 'text-white/60' : 'text-ink-400'
-            }`}
-          >
-            B2B PORTAL
-          </span>
+        <span
+          className={`mt-1 text-[10px] font-medium tracking-[0.18em] ${
+            invert ? 'text-white/60' : 'text-ink-400'
+          }`}
+        >
+          B2B PORTAL
         </span>
-      )}
+      </span>
     </Link>
   );
 }

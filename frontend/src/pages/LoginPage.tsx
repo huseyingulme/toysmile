@@ -18,6 +18,12 @@ export function LoginPage() {
   const [info, setInfo] = useState<string | null>(null);
   const [showForgot, setShowForgot] = useState(false);
   const [forgotInput, setForgotInput] = useState('');
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [regFullName, setRegFullName] = useState('');
+  const [regEmail, setRegEmail] = useState('');
+  const [regUsername, setRegUsername] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regPassword2, setRegPassword2] = useState('');
 
   const [showcase, setShowcase] = useState<PublicProductItem[]>([]);
   const [taxonomy, setTaxonomy] = useState<TaxonomySummary | null>(null);
@@ -52,6 +58,43 @@ export function LoginPage() {
       await login(identifier.trim(), password, rememberMe);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Giriş yapılamadı.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfo(null);
+    if (regPassword.length < 6) {
+      setError('Şifre en az 6 karakter olmalıdır.');
+      return;
+    }
+    if (regPassword !== regPassword2) {
+      setError('Şifreler birbiriyle uyuşmuyor.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await apiRequest<{ message?: string }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: regEmail.trim(),
+          fullName: regFullName.trim(),
+          username: regUsername.trim(),
+          password: regPassword,
+        }),
+      });
+      setInfo(res.message || 'Kayıt talebiniz alındı. Yönetici onayından sonra giriş yapabilirsiniz.');
+      setMode('login');
+      setRegFullName('');
+      setRegEmail('');
+      setRegUsername('');
+      setRegPassword('');
+      setRegPassword2('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Kayıt tamamlanamadı.');
     } finally {
       setSubmitting(false);
     }
@@ -173,14 +216,148 @@ export function LoginPage() {
 
           <div className="mt-10 lg:mt-0">
             <h2 className="text-[28px] font-extrabold tracking-tight text-ink-950">
-              Müşteri girişi
+              {mode === 'login' ? 'Müşteri girişi' : 'Üye ol'}
             </h2>
             <p className="mt-2 text-sm text-ink-500">
-              Fiyat ve stok bilgileri yalnızca yetkili müşteri hesaplarına açıktır.
+              {mode === 'login'
+                ? 'Fiyat ve stok bilgileri yalnızca yetkili müşteri hesaplarına açıktır.'
+                : 'Kayıt talebiniz yönetici onayına düşer; onaydan sonra giriş yapabilirsiniz.'}
             </p>
           </div>
 
-          <form onSubmit={handleSubmit} className="mt-8 space-y-4">
+          <div className="mt-6 grid grid-cols-2 gap-2 rounded-xl bg-ink-50 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setError(null);
+              }}
+              className={`h-10 rounded-lg text-[13px] font-bold transition-colors ${
+                mode === 'login' ? 'bg-white text-ink-950 shadow-sm' : 'text-ink-500 hover:text-ink-800'
+              }`}
+            >
+              Giriş yap
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register');
+                setError(null);
+                setInfo(null);
+              }}
+              className={`h-10 rounded-lg text-[13px] font-bold transition-colors ${
+                mode === 'register' ? 'bg-white text-ink-950 shadow-sm' : 'text-ink-500 hover:text-ink-800'
+              }`}
+            >
+              Üye ol
+            </button>
+          </div>
+
+          {mode === 'register' && (
+            <form onSubmit={handleRegister} className="mt-6 space-y-4">
+              <label className="block">
+                <span className="mb-1.5 block text-[12.5px] font-semibold text-ink-700">İsim soyisim</span>
+                <input
+                  value={regFullName}
+                  onChange={(e) => setRegFullName(e.target.value)}
+                  autoComplete="name"
+                  required
+                  placeholder="Ahmet Yılmaz"
+                  className="h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none transition-colors placeholder:text-ink-300 focus:border-ink-900 focus:ring-4 focus:ring-ink-900/5"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1.5 block text-[12.5px] font-semibold text-ink-700">E-posta</span>
+                <input
+                  type="email"
+                  value={regEmail}
+                  onChange={(e) => setRegEmail(e.target.value)}
+                  autoComplete="email"
+                  required
+                  placeholder="ornek@firma.com"
+                  className="h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none transition-colors placeholder:text-ink-300 focus:border-ink-900 focus:ring-4 focus:ring-ink-900/5"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1.5 block text-[12.5px] font-semibold text-ink-700">Kullanıcı adı</span>
+                <input
+                  value={regUsername}
+                  onChange={(e) => setRegUsername(e.target.value)}
+                  autoComplete="username"
+                  required
+                  minLength={3}
+                  placeholder="ahmetyilmaz"
+                  className="h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none transition-colors placeholder:text-ink-300 focus:border-ink-900 focus:ring-4 focus:ring-ink-900/5"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1.5 block text-[12.5px] font-semibold text-ink-700">Şifre</span>
+                  <input
+                    type="password"
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    placeholder="••••••••"
+                    className="h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none transition-colors placeholder:text-ink-300 focus:border-ink-900 focus:ring-4 focus:ring-ink-900/5"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-[12.5px] font-semibold text-ink-700">Şifre (tekrar)</span>
+                  <input
+                    type="password"
+                    value={regPassword2}
+                    onChange={(e) => setRegPassword2(e.target.value)}
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    placeholder="••••••••"
+                    className="h-11 w-full rounded-xl border border-ink-200 bg-white px-3.5 text-sm text-ink-900 outline-none transition-colors placeholder:text-ink-300 focus:border-ink-900 focus:ring-4 focus:ring-ink-900/5"
+                  />
+                </label>
+              </div>
+
+              {error && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] font-medium text-red-700">
+                  {error}
+                </div>
+              )}
+              {info && (
+                <div className="rounded-xl border border-brand-100 bg-brand-50 px-3.5 py-2.5 text-[13px] font-medium text-brand-800">
+                  {info}
+                </div>
+              )}
+
+              <Button type="submit" size="lg" className="w-full" disabled={submitting}>
+                {submitting ? 'Kayıt yapılıyor…' : 'Kayıt ol'}
+                {!submitting && <ArrowRight className="h-4 w-4" />}
+              </Button>
+
+              <p className="text-center text-[12.5px] text-ink-500">
+                Zaten hesabınız var mı?{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setError(null);
+                  }}
+                  className="font-bold text-brand-700 hover:text-brand-800"
+                >
+                  Giriş yap
+                </button>
+              </p>
+            </form>
+          )}
+
+          <form
+            onSubmit={handleSubmit}
+            className={`${mode === 'login' ? 'mt-8 space-y-4' : 'hidden'}`}
+          >
             <label className="block">
               <span className="mb-1.5 block text-[12.5px] font-semibold text-ink-700">
                 Kullanıcı adı veya e-posta
@@ -263,6 +440,21 @@ export function LoginPage() {
               {submitting ? 'Giriş yapılıyor…' : 'Giriş yap'}
               {!submitting && <ArrowRight className="h-4 w-4" />}
             </Button>
+
+            <p className="pt-1 text-center text-[12.5px] text-ink-500">
+              Hesabınız yok mu?{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setError(null);
+                  setInfo(null);
+                }}
+                className="font-bold text-brand-700 hover:text-brand-800"
+              >
+                Üye ol
+              </button>
+            </p>
           </form>
 
           <div className="mt-8 grid grid-cols-3 gap-2 text-[11px] font-medium text-ink-400">

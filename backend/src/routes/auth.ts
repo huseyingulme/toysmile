@@ -12,6 +12,14 @@ import {
 
 export const authRouter = Router();
 
+function bitToBool(value: unknown): boolean {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') return value === '1' || value.toLowerCase() === 'true';
+  if (Buffer.isBuffer(value)) return value.length > 0 && value[0] !== 0;
+  return false;
+}
+
 const loginSchema = z.object({
   identifier: z.string().trim().min(1, 'Kullanıcı adı veya e-posta zorunludur.'),
   password: z.string().min(1, 'Şifre zorunludur.'),
@@ -53,8 +61,12 @@ authRouter.post('/login', async (req, res, next) => {
       return;
     }
 
-    if (!userRow.IsActive) {
-      res.status(403).json({ error: 'Hesabınız pasif durumdadır. Yönetici ile iletişime geçiniz.' });
+    if (!bitToBool(userRow.IsActive)) {
+      res.status(403).json({
+        error: userRow.CustomerCode
+          ? 'Hesabınız pasif durumdadır. Yönetici ile iletişime geçiniz.'
+          : 'Kayıt başvurunuz onay bekliyor. Yönetici cari hesabınızı bağladıktan sonra giriş yapabilirsiniz.',
+      });
       return;
     }
 
@@ -100,6 +112,82 @@ authRouter.post('/login', async (req, res, next) => {
     // ayrıca gövdede döner; istemci Authorization: Bearer ile gönderir.
     res.json({ user: safeUser, token });
   } catch (err) {
+    next(err);
+  }
+});
+
+const registerSchema = z.object({
+  email: z.string().trim().email('Geçerli bir e-posta adresi giriniz.'),
+  fullName: z.string().trim().min(2, 'İsim soyisim zorunludur.').max(120),
+  username: z.string().trim().min(3, 'Kullanıcı adı en az 3 karakter olmalıdır.').max(50),
+  password: z.string().min(6, 'Şifre en az 6 karakter olmalıdır.'),
+});
+
+// Müşteri kaydı: hesap "onay bekliyor" olarak açılır (IsActive = 0).
+// Yönetici Kullanıcı Yönetimi > Bekleyen Kayıtlar'dan onaylayınca giriş yapılabilir.
+authRouter.post('/register', async (req, res, next) => {
+  try {
+    const parsed = registerSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Geçersiz kayıt bilgisi.' });
+      return;
+    }
+
+    const { email, fullName, username, password } = parsed.data;
+    const pool = await getPool();
+
+    const existsRes = await pool
+      .request()
+      .input('username', sql.NVarChar(100), username)
+      .input('email', sql.NVarChar(150), email)
+      .query(`
+        SELECT TOP 1
+          CASE WHEN LOWER(Username) = LOWER(@username) THEN 'username' ELSE 'email' END AS Field
+        FROM dbo.B2B_Users
+        WHERE LOWER(Username) = LOWER(@username) OR LOWER(Email) = LOWER(@email)
+      `);
+    const exists = existsRes.recordset[0] as { Field: 'username' | 'email' } | undefined;
+    if (exists) {
+      res.status(409).json({
+        error:
+          exists.Field === 'username'
+            ? 'Bu kullanıcı adı zaten alınmış.'
+            : 'Bu e-posta adresiyle kayıtlı bir hesap var.',
+      });
+      return;
+    }
+
+    const insertRes = await pool
+      .request()
+      .input('username', sql.NVarChar(100), username)
+      .input('email', sql.NVarChar(150), email)
+      .input('fullName', sql.NVarChar(200), fullName)
+      .input('hash', sql.NVarChar(300), hashPassword(password))
+      .query(`
+        INSERT INTO dbo.B2B_Users (Username, Email, FullName, PasswordHash, Role, CustomerCode, IsActive)
+        OUTPUT INSERTED.UserID
+        VALUES (@username, @email, @fullName, @hash, 'customer', NULL, 0)
+      `);
+
+    const newUserId = insertRes.recordset[0].UserID as number;
+    await writeAuditLog({
+      userId: newUserId,
+      action: 'USER_REGISTERED',
+      entityType: 'User',
+      entityId: username,
+      details: `Kayıt talebi: ${email} — yönetici onayı bekliyor.`,
+    });
+
+    res.status(201).json({
+      ok: true,
+      message:
+        'Kayıt talebiniz alındı. Yönetici onayından sonra hesabınızla giriş yapabilirsiniz.',
+    });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.message.includes('UNIQUE')) {
+      res.status(409).json({ error: 'Kullanıcı adı veya e-posta zaten kayıtlı.' });
+      return;
+    }
     next(err);
   }
 });

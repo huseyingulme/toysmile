@@ -1,6 +1,8 @@
 import { Router } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { z } from 'zod';
 import {
+  getBrandsForCategory,
   getCatalogForCustomer,
   getCategoriesForCustomer,
   getPublicCatalog,
@@ -42,12 +44,17 @@ const resolveImagesSchema = z.object({
   forceRefresh: z.boolean().optional().default(false),
 });
 
+
 // Ürün görselleri giriş yapmayan misafir ziyaretçilere de sunulur (fiyat/stok içermez).
 // Yanıtlar küçültülmüş WebP/JPEG varyantlardan servis edilir (ilk istekte üretilip diskte saklanır),
 // tarayıcıda 1 yıl boyunca immutable olarak önbelleklenir → sayfa geçişlerinde görsel tekrar inmez.
-catalogRouter.get('/images/:productCode', async (req, res, next) => {
+async function handleProductImage(
+  productCode: string,
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
   try {
-    const productCode = String(req.params.productCode || '').trim();
     if (!productCode) {
       res.status(404).end();
       return;
@@ -111,6 +118,25 @@ catalogRouter.get('/images/:productCode', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+}
+
+// Ürün görselleri giriş yapmayan misafir ziyaretçilere de sunulur (fiyat/stok içermez).
+// Yanıtlar küçültülmüş WebP/JPEG varyantlardan servis edilir (ilk istekte üretilip diskte saklanır),
+// tarayıcıda 1 yıl boyunca immutable olarak önbelleklenir → sayfa geçişlerinde görsel tekrar inmez.
+//
+// Ürün kodu '/' içerebilir (ör. "J2003/J2004", "LD-6614A/B"). Bu yüzden iki rota var:
+//  - /images/*        → kodu '/' ile birlikte tek parça olarak yakalar (joker)
+//  - /images/:productCode → tek parçalı kodlar için (hızlı yol)
+catalogRouter.get('/images/*', async (req, res, next) => {
+  const wildcard = (req.params as unknown as Record<string, unknown>)['0'];
+  const rawCode = Array.isArray(wildcard) ? wildcard.join('/') : String(wildcard || '');
+  let productCode = '';
+  try {
+    productCode = decodeURIComponent(rawCode).trim();
+  } catch {
+    productCode = rawCode.trim();
+  }
+  await handleProductImage(productCode, req, res, next);
 });
 
 // Header duyuru / kampanya şeridi (herkese açık)
@@ -138,6 +164,8 @@ catalogRouter.get('/public/products', async (req, res, next) => {
     const search = typeof req.query.search === 'string' ? req.query.search : undefined;
     const category = typeof req.query.category === 'string' ? req.query.category : undefined;
     const brand = typeof req.query.brand === 'string' ? req.query.brand : undefined;
+    // Vitrinde varsayılan sıralama "Yeni gelenler"; sort=default ile stok koduna göre sıralanır.
+    const sort: CatalogSort = req.query.sort === 'default' ? 'default' : 'newest';
     const page = Number(req.query.page || 1);
     const pageSize = Number(req.query.pageSize || 12);
 
@@ -145,6 +173,7 @@ catalogRouter.get('/public/products', async (req, res, next) => {
       search,
       category,
       brand,
+      sort,
       page: Number.isFinite(page) ? page : 1,
       pageSize: Number.isFinite(pageSize) ? pageSize : 12,
     });
@@ -174,10 +203,17 @@ catalogRouter.post('/public/resolve-images', async (req, res, next) => {
 // Yetkili müşteri uç noktaları (Fiyat ve Canlı Stok sadece giriş yapan müşteriye döner)
 catalogRouter.use(requireAuth, requireAnyAuth);
 
-catalogRouter.get('/taxonomy', async (_req, res, next) => {
+catalogRouter.get('/taxonomy', async (req, res, next) => {
   try {
     const summary = await getTaxonomySummary();
-    res.json(summary);
+    // Kategori verilmişse o kategorideki markaları da döndür (filtre paneli önerisi)
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    if (!category) {
+      res.json(summary);
+      return;
+    }
+    const categoryBrands = await getBrandsForCategory(category);
+    res.json({ ...summary, categoryBrands });
   } catch (err) {
     next(err);
   }
