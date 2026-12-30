@@ -332,6 +332,7 @@ export function AdminPage() {
   const [brandEdit, setBrandEdit] = useState<{ name: string; newName: string } | null>(null);
   const [categorySearch, setCategorySearch] = useState('');
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [newBrandName, setNewBrandName] = useState('');
 
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [newAnnouncement, setNewAnnouncement] = useState({
@@ -915,6 +916,20 @@ export function AdminPage() {
       loadTabData('stock');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Kategori silinemedi.');
+    }
+  };
+
+  const handleCreateBrand = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newBrandName.trim();
+    if (!name) return;
+    try {
+      await apiRequest('/api/admin/brands', { method: 'POST', body: JSON.stringify({ Name: name }) });
+      notify(`"${name}" markası eklendi.`);
+      setNewBrandName('');
+      loadTabData('categories');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Marka eklenemedi.');
     }
   };
 
@@ -2585,6 +2600,17 @@ export function AdminPage() {
                       className="h-10 w-full rounded-xl border border-ink-200 pl-9 pr-3 text-[13px] outline-none focus:border-ink-900"
                     />
                   </div>
+                  <form onSubmit={handleCreateBrand} className="flex gap-1.5">
+                    <input
+                      value={newBrandName}
+                      onChange={(e) => setNewBrandName(e.target.value)}
+                      placeholder="Yeni marka adı"
+                      className="h-10 w-44 rounded-xl border border-ink-200 px-3 text-[13px] outline-none focus:border-ink-900"
+                    />
+                    <Button size="sm" type="submit">
+                      <Plus className="h-4 w-4" /> Marka ekle
+                    </Button>
+                  </form>
                   <div className="text-[12.5px] text-ink-500">
                     {formatNumberTR(allBrands.length)} marka ·{' '}
                     {formatNumberTR(allBrands.reduce((sum, b) => sum + (b.ProductCount ?? 0), 0))}{' '}
