@@ -292,12 +292,13 @@ export async function getCatalogForCustomer(query: CatalogQuery): Promise<Catalo
       GROUP BY oi.ProductCode
     ),
     LastEntry AS (
-      -- "Yeni gelenler": ürünün son stok girişi tarihi (Mikro alış/stok girişi)
+      -- "Yeni gelenler": ürünün son NORMAL ALIŞ girişi tarihi.
+      -- sth_tip = 0 (giriş), sth_normal_iade = 0 (iade değil) → alış iadesi hariç.
       SELECT
         sth_stok_kod AS ProductCode,
         MAX(sth_tarih) AS LastEntryDate
       FROM dbo.STOK_HAREKETLERI
-      WHERE sth_iptal = 0 AND sth_tip = 0
+      WHERE sth_iptal = 0 AND sth_tip = 0 AND sth_normal_iade = 0
       GROUP BY sth_stok_kod
     ),
     CatalogBase AS (
