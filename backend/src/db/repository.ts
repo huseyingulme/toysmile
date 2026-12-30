@@ -191,8 +191,9 @@ function getOrderBySql(sort: CatalogSort | undefined, alias = ''): string {
     case 'stock_desc':
       return `${prefixExact}, ${p}StockQuantity DESC, ${p}ProductCode ASC`;
     case 'newest':
-      // "Yeni gelenler": Mikro'da en son oluşturulan ürün en üstte
-      return `${prefixExact}, ${p}CreatedAt DESC, ${p}ProductCode DESC`;
+      // "Yeni gelenler": en son stok girişi yapılan (alınan) ürün en üstte;
+      // stok girişi hiç olmayan ürünler oluşturulma tarihine göre sıralanır.
+      return `${prefixExact}, COALESCE(${p}LastEntryDate, ${p}CreatedAt) DESC, ${p}ProductCode DESC`;
     default:
       return `${prefixExact}, CASE WHEN ${p}StockQuantity > 0 THEN 0 ELSE 1 END, ${p}ProductCode ASC`;
   }
@@ -290,6 +291,15 @@ export async function getCatalogForCustomer(query: CatalogQuery): Promise<Catalo
       WHERE o.Status IN (${RESERVED_STATUSES_SQL})
       GROUP BY oi.ProductCode
     ),
+    LastEntry AS (
+      -- "Yeni gelenler": ürünün son stok girişi tarihi (Mikro alış/stok girişi)
+      SELECT
+        sth_stok_kod AS ProductCode,
+        MAX(sth_tarih) AS LastEntryDate
+      FROM dbo.STOK_HAREKETLERI
+      WHERE sth_iptal = 0 AND sth_tip = 0
+      GROUP BY sth_stok_kod
+    ),
     CatalogBase AS (
       SELECT
         s.sto_kod AS ProductID,
@@ -310,7 +320,8 @@ export async function getCatalogForCustomer(query: CatalogQuery): Promise<Catalo
         N'TRY' AS Currency,
         CAST(COALESCE(ps.B2BActive, 1) AS BIT) AS IsSaleOpen,
         ps.InactiveReason AS InactiveReason,
-        s.sto_create_date AS CreatedAt
+        s.sto_create_date AS CreatedAt,
+        le.LastEntryDate AS LastEntryDate
       FROM dbo.STOKLAR s
       LEFT JOIN dbo.B2B_ProductCategoryMap pcm ON pcm.ProductCode = s.sto_kod
       LEFT JOIN dbo.B2B_Categories cc ON cc.CategoryID = pcm.CategoryID AND cc.IsActive = 1
@@ -318,6 +329,7 @@ export async function getCatalogForCustomer(query: CatalogQuery): Promise<Catalo
       LEFT JOIN dbo.B2B_ProductBrand pb ON pb.ProductCode = s.sto_kod
       LEFT JOIN StockBalance sb ON sb.sho_StokKodu = s.sto_kod
       LEFT JOIN Reserved rv ON rv.ProductCode = s.sto_kod
+      LEFT JOIN LastEntry le ON le.ProductCode = s.sto_kod
       LEFT JOIN dbo.B2B_ProductSettings ps ON ps.ProductCode = s.sto_kod
       LEFT JOIN dbo.B2B_CustomerPrices cp ON cp.CustomerCode = @customerCode AND cp.ProductCode = s.sto_kod
       LEFT JOIN dbo.STOK_SATIS_FIYAT_LISTELERI fl_cust
