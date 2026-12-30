@@ -476,7 +476,8 @@ export async function getPublicCatalog(query: PublicCatalogQuery): Promise<Publi
   const category = query.category && query.category !== 'Tümü' ? query.category.trim() : '';
   const brand = query.brand && query.brand !== 'Tümü' ? query.brand.trim() : '';
 
-  const cacheKey = `catalog:public:${search}:${category}:${brand}:${page}:${pageSize}`;
+  const sortKey = query.sort === 'default' ? 'default' : 'newest';
+  const cacheKey = `catalog:public:${sortKey}:${search}:${category}:${brand}:${page}:${pageSize}`;
   const cached = appCache.get<PublicCatalogResult>(cacheKey);
   if (cached) return cached;
 
@@ -488,7 +489,8 @@ export async function getPublicCatalog(query: PublicCatalogQuery): Promise<Publi
     .input('category', sql.NVarChar(100), category)
     .input('brand', sql.NVarChar(100), brand)
     .input('offset', sql.Int, offset)
-    .input('pageSize', sql.Int, pageSize);
+    .input('pageSize', sql.Int, pageSize)
+    .input('sortKey', sql.NVarChar(20), sortKey);
 
   const barcodeCteSql = search
     ? `WITH BarcodeHits AS (
@@ -524,6 +526,14 @@ export async function getPublicCatalog(query: PublicCatalogQuery): Promise<Publi
       WHERE o.Status IN (${RESERVED_STATUSES_SQL})
       GROUP BY oi.ProductCode
     ),
+    LastEntry AS (
+      SELECT
+        sth_stok_kod AS ProductCode,
+        MAX(sth_tarih) AS LastEntryDate
+      FROM dbo.STOK_HAREKETLERI
+      WHERE sth_iptal = 0 AND sth_tip = 0 AND sth_normal_iade = 0
+      GROUP BY sth_stok_kod
+    ),
     Paged AS (
       SELECT
         s.sto_kod AS ProductID,
@@ -542,6 +552,7 @@ export async function getPublicCatalog(query: PublicCatalogQuery): Promise<Publi
       LEFT JOIN dbo.B2B_ProductSettings ps ON ps.ProductCode = s.sto_kod
       LEFT JOIN StockBalance sb ON sb.sho_StokKodu = s.sto_kod
       LEFT JOIN Reserved rv ON rv.ProductCode = s.sto_kod
+      LEFT JOIN LastEntry le ON le.ProductCode = s.sto_kod
       WHERE s.sto_iptal = 0
         AND s.sto_pasif_fl = 0
         AND (COALESCE(sb.MikroStock, 0) + COALESCE(ps.StockAdjustment, 0) - COALESCE(rv.ReservedQty, 0)) > 0
@@ -550,6 +561,7 @@ export async function getPublicCatalog(query: PublicCatalogQuery): Promise<Publi
         ${searchFilterSql}
       ORDER BY
         CASE WHEN @exactSearch <> '' AND LOWER(s.sto_kod) = LOWER(@exactSearch) THEN 0 ELSE 1 END,
+        CASE WHEN @sortKey = 'newest' THEN COALESCE(le.LastEntryDate, s.sto_create_date) END DESC,
         s.sto_kod ASC
       OFFSET @offset ROWS FETCH NEXT @pageSize ROWS ONLY
     )
